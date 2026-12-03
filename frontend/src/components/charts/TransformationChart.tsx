@@ -144,7 +144,7 @@ export default function TransformationChart({ data }: Props) {
       {data.os_post_transformation.n > 0 && (
         <div className="mt-6">
           <h3 className="text-sm font-semibold text-gray-700 mb-3">Overall survival after transformation</h3>
-          <KMGroupChart lines={[osLine]} xLabel="Months from transformation" />
+          <KMGroupChart lines={[osLine]} xLabel="Months from transformation" followUpFrom="from transformation" />
         </div>
       )}
 

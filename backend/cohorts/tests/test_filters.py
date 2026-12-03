@@ -288,3 +288,70 @@ def test_date_absent_no_filter():
     result = _run_filters({})
     assert "diagnosis_date__gte" not in result._filters
     assert "diagnosis_date__year" not in result._filters
+
+
+
+# ---------------------------------------------------------------------------
+# request_from_filters — a filter mapping as the request apply_cohort_filters reads
+# ---------------------------------------------------------------------------
+
+def test_request_from_filters_builds_a_real_querydict():
+    from cohorts.filters import request_from_filters
+    request = request_from_filters({
+        "disease": "Multiple Myeloma", "stage": ["ISS Stage I", "ISS Stage II"],
+        "age_min": 65, "age_max": 80.0, "hemoglobin_min": 9.5,
+        "has_sct": True, "tp53_disruption": False,
+    })
+    p = request.query_params
+    assert isinstance(p, QueryDict)
+    assert p.get("disease") == "Multiple Myeloma"
+    assert p.getlist("stage") == ["ISS Stage I", "ISS Stage II"]
+    assert p["age_min"] == "65"
+    assert p["age_max"] == "80"            # an integral float must still parse as an int filter
+    assert p["hemoglobin_min"] == "9.5"
+    assert p["has_sct"] == "true" and p["tp53_disruption"] == "false"
+
+
+def test_request_from_filters_drops_blanks_like_the_client_query_builder():
+    from cohorts.filters import request_from_filters
+    p = request_from_filters({
+        "gender": "", "mrd_status": None, "race": [], "stage": ["", None, "ISS Stage I"],
+    }).query_params
+    assert dict(p.lists()) == {"stage": ["ISS Stage I"]}
+    assert p.get("gender") is None and p.getlist("race") == []
+    assert "age_min" not in p
+
+
+@pytest.mark.parametrize("filters", [
+    {"stage": [["I", "II"]]},
+    {"age_min": {"gte": 60}},
+    {"gender": [{"value": "male"}]},
+    {"race": [("a", "b")]},
+])
+def test_request_from_filters_rejects_nested_values(filters):
+    from cohorts.filters import request_from_filters
+    with pytest.raises(ValueError, match="must be a string, number or boolean"):
+        request_from_filters(filters)
+
+
+@pytest.mark.parametrize("filters", [
+    {"age_min": []},
+    {"gender": [1]},
+    {"tp53_disruption": [True]},
+    {"age_min": "sixty"},
+    {"has_sct": "maybe", "therapy_lines_min": 2.5},
+])
+def test_odd_but_valid_filter_values_do_not_crash_the_filter_code(filters):
+    """Regression: these came through a JSON body and raised IndexError /
+    AttributeError inside apply_cohort_filters."""
+    from cohorts.filters import apply_cohort_filters, request_from_filters
+    from patients.models import PatientInfo
+    qs = apply_cohort_filters(request_from_filters(filters), qs=PatientInfo.objects.all())
+    assert "patient_record" in str(qs.query).lower()
+
+
+def test_normalize_disease_is_shared_at_module_level():
+    from cohorts.views import normalize_disease
+    assert normalize_disease("Follicular lymphoma") == "Follicular Lymphoma"
+    assert normalize_disease("ER|ERBB2 Breast cancer") == "Breast Cancer"
+    assert normalize_disease("Some Rare Disease") == "Some Rare Disease"

@@ -188,8 +188,8 @@ def compute(qs):
             },
         ],
         "os": [
-            {"label": "POD24", **km_result(shifted["pod24"])},
-            {"label": "No POD24", **km_result(shifted["no_pod24"])},
+            {"label": "POD24", **km_result(shifted["pod24"], follow_up=True)},
+            {"label": "No POD24", **km_result(shifted["no_pod24"], follow_up=True)},
         ],
         "os_p": log_rank_p([shifted["pod24"], shifted["no_pod24"]]),
         "os_hr": pairwise_hr(

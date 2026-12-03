@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { CohortFilters, FormSettings, MetricsResponse, SavedCohort, User } from '../types'
+import type { CohortFilters, CohortSurvivalComparison, FormSettings, MetricsResponse, SavedCohort, User } from '../types'
 
 export interface SurveySummary { id: string; title: string; completions: number }
 /** `number` is the questionnaire number carried by the key (q7a_… → "7a"); null when the key has none. */
@@ -88,6 +88,22 @@ export async function fetchFormSettings(disease: string, org?: string): Promise<
 export async function fetchMetrics(filters: CohortFilters): Promise<MetricsResponse> {
   const { data } = await api.get<MetricsResponse>(`/metrics/?${toParams(filters)}`)
   return data
+}
+
+/**
+ * Survival tests (log-rank, hazard ratio, RMST difference) of each comparison
+ * cohort against the reference cohort. Cohorts are sent as the filter
+ * definitions their curves were fetched with; the server tests a pair only
+ * when the two cohorts share no patients.
+ */
+export async function fetchCohortSurvivalComparison(
+  reference: CohortFilters,
+  cohorts: { key: string; filters: CohortFilters }[],
+): Promise<CohortSurvivalComparison[]> {
+  const { data } = await api.post<{ comparisons: CohortSurvivalComparison[] }>(
+    '/metrics/compare/', { reference, cohorts },
+  )
+  return data.comparisons
 }
 
 /** Surveys with submitted responses; with `filters`, only those answered by someone in the cohort, with cohort completion counts. */

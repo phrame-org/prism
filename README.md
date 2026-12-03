@@ -89,6 +89,7 @@ The API is available at `http://localhost:8000/api/`.
 Key endpoints:
 - `GET /api/form-settings/?disease=Multiple+Myeloma` — returns therapy lists, staging options, etc. for the cohort builder
 - `GET /api/metrics/?disease=Multiple+Myeloma&[filters...]` — returns all dashboard metrics for the current cohort
+- `POST /api/metrics/compare/` — log-rank / hazard ratio / RMST difference between the primary cohort and each saved cohort it is compared with; body `{"reference": {filters}, "cohorts": [{"key", "filters"}]}`. Read-only. A pair is tested only when the two cohorts share no patients, select the same disease, and neither uses a post-baseline filter; otherwise the response says which of those failed.
 
 ### Frontend
 

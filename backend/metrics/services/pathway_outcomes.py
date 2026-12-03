@@ -76,7 +76,7 @@ def compute(qs):
         pathways.append({
             "label": label,
             "n": len(combo_rows),
-            "os": km_result(te),
+            "os": km_result(te, follow_up=True),
         })
         labelled.append((label, te))
 

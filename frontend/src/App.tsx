@@ -7,8 +7,9 @@ import { useAnalytics } from './hooks/useAnalytics'
 import { useAuth } from './hooks/useAuth'
 import type { AuthState } from './hooks/useAuth'
 import { useCohortComparison } from './hooks/useCohortComparison'
+import { useCohortSurvivalTests } from './hooks/useCohortSurvivalTests'
 import type { CohortFilters, SavedCohort } from './types'
-import { buildSeries, MAX_COMPARE_COHORTS } from './utils/cohortCompare'
+import { buildSeries, MAX_COMPARE_COHORTS, testsForCurves } from './utils/cohortCompare'
 
 function getResetToken(): string | null {
   return new URLSearchParams(window.location.search).get('token')
@@ -38,12 +39,13 @@ export default function App() {
 }
 
 function AuthenticatedApp({ auth }: { auth: AuthState }) {
-  const { filters, settings, metrics, loading, error, updateFilter, clearFilters, setFilters } = useAnalytics()
+  const { filters, settings, metrics, metricsFilters, loading, error, updateFilter, clearFilters, setFilters } = useAnalytics()
   const [activeSavedCohortId, setActiveSavedCohortId] = useState<number | null>(null)
   const [activeCohortName, setActiveCohortName] = useState<string | null>(null)
   const [cohortDirty, setCohortDirty] = useState(false)
   const [compareCohorts, setCompareCohorts] = useState<SavedCohort[]>([])
   const { comparisons } = useCohortComparison(compareCohorts)
+  const survivalTests = useCohortSurvivalTests(filters, compareCohorts)
 
   const primaryLabel = activeCohortName
     ? (cohortDirty ? `${activeCohortName} (modified)` : activeCohortName)
@@ -51,6 +53,7 @@ function AuthenticatedApp({ auth }: { auth: AuthState }) {
   const series = buildSeries(
     { label: primaryLabel, metrics },
     comparisons.map(c => ({ id: c.cohort.id, label: c.cohort.name, metrics: c.metrics, loading: c.loading })),
+    testsForCurves(survivalTests, metricsFilters, filters),
   )
 
   function handleToggleCompare(cohort: SavedCohort) {

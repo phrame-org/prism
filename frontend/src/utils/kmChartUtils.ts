@@ -1,3 +1,15 @@
+import type { RMSTDifference } from '../types'
+
+type KMPoint = { time: number; survival: number; ci_lower?: number; ci_upper?: number }
+
+/** Last step point at or before `time` — the value a step curve holds there. */
+function pointAt(curve: KMPoint[], time: number): KMPoint | undefined {
+  for (let i = curve.length - 1; i >= 0; i--) {
+    if (curve[i].time <= time) return curve[i]
+  }
+  return undefined
+}
+
 /**
  * Merge multiple Kaplan-Meier curves onto a shared time axis for Recharts.
  *
@@ -8,30 +20,36 @@
  *
  * CI keys (`${key}_lower` / `${key}_upper`) are emitted only when the source
  * curve points carry `ci_lower` / `ci_upper` fields.
+ *
+ * When a curve is given `censorTimes`, those times join the shared axis and
+ * the row at each one carries `${key}_censor` — the curve's survival at that
+ * time, which is where its censoring tick mark belongs. A patient censored at
+ * the same time as an event was still at risk for it (KM convention), so the
+ * mark sits on the lower step.
  */
 export function mergeKMCurves(
-  curves: {
-    key: string
-    curve: { time: number; survival: number; ci_lower?: number; ci_upper?: number }[]
-  }[]
+  curves: { key: string; curve: KMPoint[]; censorTimes?: readonly number[] | null }[]
 ): Record<string, number>[] {
-  const allTimes = [
-    ...new Set(curves.flatMap((c) => c.curve.map((p) => p.time))),
-  ].sort((a, b) => a - b)
   const observedCurves = curves.filter(c => c.curve.length > 0).map(c => ({
-    ...c, lastTime: Math.max(...c.curve.map(p => p.time)),
+    ...c,
+    lastTime: Math.max(...c.curve.map(p => p.time)),
+    censored: new Set(c.censorTimes ?? []),
   }))
+  const allTimes = [
+    ...new Set(observedCurves.flatMap((c) => [...c.curve.map((p) => p.time), ...c.censored])),
+  ].sort((a, b) => a - b)
 
   return allTimes.map((time) => {
     const point: Record<string, number> = { time }
-    observedCurves.forEach(({ key, curve, lastTime }) => {
+    observedCurves.forEach(({ key, curve, lastTime, censored }) => {
       // Do not invent survival for an empty group or extend a shorter group's
       // curve beyond its observed follow-up on the shared time axis.
       if (time > lastTime) return
-      const last = [...curve].reverse().find((p) => p.time <= time)
+      const last = pointAt(curve, time)
       point[key] = last ? last.survival : 1.0
       if (last?.ci_lower != null) point[`${key}_lower`] = last.ci_lower
       if (last?.ci_upper != null) point[`${key}_upper`] = last.ci_upper
+      if (censored.has(time)) point[`${key}_censor`] = point[key]
     })
     return point
   })
@@ -87,6 +105,36 @@ export function formatMedian(line: {
   if (lo == null && hi == null) return line.median != null ? `${point} (95% CI not estimable)` : point
   const fmt = (v: number | null | undefined) => (v != null ? v.toFixed(1) : 'NE')
   return `${point} (95% CI ${fmt(lo)}–${fmt(hi)})`
+}
+
+/**
+ * Median follow-up (reverse Kaplan-Meier): "median follow-up 28.4 mo".
+ * `from` names the clock when it is not first-line start ("from the landmark").
+ * NE = not estimable — too few patients are censored. Returns null when the
+ * API did not supply the field (curves that are not on the OS clock).
+ */
+export function formatFollowUp(line: { median_follow_up?: number | null }, from?: string): string | null {
+  if (line.median_follow_up === undefined) return null
+  const value = line.median_follow_up != null ? `${line.median_follow_up.toFixed(1)} mo` : 'NE'
+  return `median follow-up ${value}${from ? ` ${from}` : ''}`
+}
+
+/** Signed months with a true minus sign: "+9.2", "−3.1", "0.0". */
+function signedMonths(v: number): string {
+  const fixed = Math.abs(v).toFixed(1)
+  if (Number(fixed) === 0) return fixed
+  return `${v > 0 ? '+' : '−'}${fixed}`
+}
+
+/**
+ * RMST difference, comparison minus reference: "+9.2 mo (5.2 to 13.3)".
+ * The CI uses "to" because either limit can be negative. The horizon is
+ * shown separately by the caller.
+ */
+export function formatRMSTDifference(d: RMSTDifference): string {
+  const point = `${signedMonths(d.difference)} mo`
+  if (d.ci_low == null || d.ci_high == null) return point
+  return `${point} (${signedMonths(d.ci_low)} to ${signedMonths(d.ci_high)})`
 }
 
 /** "50.0% (95% CI 25.4–74.6)"; the CI is omitted when unavailable. */

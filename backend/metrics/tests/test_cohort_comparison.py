@@ -280,3 +280,319 @@ def test_view_omits_comparison_without_a_disease_filter():
     assert "survival_vs_rest" not in resp.data
     comparison.assert_not_called()
     assert len(seen) == 1          # no comparator scope was even built
+
+
+# ---------------------------------------------------------------------------
+# Saved-cohort comparison (compare mode): service
+# ---------------------------------------------------------------------------
+
+_REFERENCE = range(12, 132, 4)     # 30 deaths, months 12-128
+_COHORT = range(2, 42, 2)          # 20 deaths, months 2-40
+
+
+def test_compute_against_compares_each_cohort_with_the_shared_reference():
+    reference = _FakeQS(_dying(_REFERENCE))
+    early, same = _FakeQS(_dying(_COHORT)), _FakeQS(_dying(range(14, 134, 4)))
+    first, second = cohort_comparison.compute_against(reference, [early, same])
+
+    assert first == cohort_comparison.compute(early, reference)
+    assert first["os"]["hr"] > 1 and first["os"]["p_value"] < 0.001
+    assert second["os"]["ci_low"] < 1 < second["os"]["ci_high"]
+    # RMST difference rides along: the early-death cohort loses time. The
+    # horizon is where both arms still have 10 patients at risk (month 22 for
+    # the cohort, 92 for the reference).
+    rmst = first["os"]["rmst"]
+    assert rmst["tau"] == 22.0
+    assert rmst["difference"] < 0 and rmst["ci_high"] < 0
+
+
+def test_compute_against_fetches_the_reference_once():
+    class _Counting(_FakeQS):
+        calls = 0
+
+        def values(self, *fields):
+            type(self).calls += 1
+            return super().values(*fields)
+
+    reference = _Counting(_dying(_LATE))
+    cohort_comparison.compute_against(reference, [_FakeQS(_dying(_EARLY))] * 3)
+    assert _Counting.calls == 1
+
+
+def test_compute_against_nothing_does_not_touch_the_reference():
+    class _Exploding(_FakeQS):
+        def values(self, *fields):
+            raise AssertionError("reference must not be fetched when no pair is testable")
+
+    assert cohort_comparison.compute_against(_Exploding([]), []) == []
+
+
+# ---------------------------------------------------------------------------
+# Saved-cohort comparison (compare mode): view
+# ---------------------------------------------------------------------------
+
+_COMPARE_URL = "/api/metrics/compare/"
+_MM = "Multiple Myeloma"
+
+
+def _run_compare(body, overlaps=None, real_filters=False):
+    """POST /api/metrics/compare/ with the filter layer mocked.
+    overlaps: shared-patient count per cohort `_label` (default 0 = disjoint).
+    real_filters: also run every filter set through the real
+    apply_cohort_filters and compile its SQL, so a value the filter code
+    cannot digest fails the test the way it would fail the request.
+    Returns (response, compute_against mock, query params seen, querysets by label)."""
+    from cohorts.filters import apply_cohort_filters as real_apply
+    from patients.models import PatientInfo
+
+    client = APIClient()
+    client.force_authenticate(user=MagicMock(is_staff=True, is_authenticated=True))
+
+    fake_base = MagicMock(name="base")
+    seen, querysets = [], {}
+
+    def fake_filters(request, **kwargs):
+        # Every cohort — reference and comparison — is built from the one
+        # org-scoped base, never from the unscoped default.
+        assert kwargs.get("qs") is fake_base
+        if real_filters:
+            str(real_apply(request, qs=PatientInfo.objects.all()).query)
+        params = dict(request.query_params.lists())
+        seen.append(params)
+        label = request.query_params.get("_label", f"qs{len(seen)}")
+        qs = MagicMock(name=label)
+        qs.filter.return_value.count.return_value = (overlaps or {}).get(label, 0)
+        querysets[label] = qs
+        return qs
+
+    compute_against = MagicMock(
+        side_effect=lambda ref, qss: [{"os": {"hr": 1.5}, "pfs": None, "efs": None} for _ in qss]
+    )
+    with patch("metrics.views.apply_org_scope", return_value=(fake_base, None)), \
+         patch("metrics.views.apply_cohort_filters", side_effect=fake_filters), \
+         patch("metrics.views.cohort_comparison.compute_against", compute_against):
+        resp = client.post(_COMPARE_URL, body, format="json")
+    return resp, compute_against, seen, querysets
+
+
+def _body(*cohorts, reference=None):
+    return {
+        "reference": reference or {"_label": "ref", "disease": _MM, "stage": ["ISS Stage I"]},
+        "cohorts": [{"key": c["_label"], "filters": c} for c in cohorts],
+    }
+
+
+def _entry(key, **over):
+    return {
+        "key": key, "overlap": 0, "different_diseases": False,
+        "reference_post_baseline": [], "cohort_post_baseline": [],
+        "os": None, "pfs": None, "efs": None, **over,
+    }
+
+
+def test_compare_view_tests_disjoint_cohorts_against_the_primary():
+    resp, compute_against, _, qs = _run_compare(_body(
+        {"_label": "saved:1", "disease": _MM, "stage": ["ISS Stage III"]},
+    ))
+    assert resp.status_code == 200
+    assert resp.data == {"comparisons": [_entry("saved:1", os={"hr": 1.5})]}
+    # Overlap is detected by primary key against the reference cohort
+    qs["saved:1"].filter.assert_called_once_with(pk__in=qs["ref"].values.return_value)
+    qs["ref"].values.assert_called_with("pk")
+    # The saved cohort is the comparison arm, the primary cohort the reference
+    compute_against.assert_called_once_with(qs["ref"], [qs["saved:1"]])
+
+
+def test_compare_view_withholds_the_test_when_cohorts_share_patients():
+    """Stage I vs. males: the same patient can be in both — not two samples."""
+    resp, compute_against, _, qs = _run_compare(
+        _body({"_label": "saved:1", "disease": _MM, "gender": "male"}),
+        overlaps={"saved:1": 37},
+    )
+    assert resp.data["comparisons"] == [_entry("saved:1", overlap=37)]
+    compute_against.assert_called_once_with(qs["ref"], [])
+
+
+def test_compare_view_withholds_the_test_for_a_post_baseline_saved_cohort():
+    """Immortal-time guard, as for cohort-vs-rest: a cohort defined by getting
+    a transplant survived long enough to get one."""
+    resp, compute_against, *_ = _run_compare(_body(
+        {"_label": "saved:1", "disease": _MM, "stage": ["ISS Stage III"],
+         "has_sct": True, "second_line_therapy": ["DRd"]},
+    ))
+    assert resp.data["comparisons"] == [_entry(
+        "saved:1", cohort_post_baseline=["second-line therapy", "stem cell transplant"],
+    )]
+    assert compute_against.call_args.args[1] == []
+
+
+def test_compare_view_attributes_a_post_baseline_filter_to_the_cohort_that_has_it():
+    """Regression: primary 'No SCT' against saved 'Stage III' reported the
+    transplant filter as a property of Stage III."""
+    resp, compute_against, *_ = _run_compare(_body(
+        {"_label": "saved:1", "disease": _MM, "stage": ["ISS Stage III"]},
+        {"_label": "saved:2", "disease": _MM, "stage": ["ISS Stage II"], "mrd_status": "Negative"},
+        reference={"_label": "ref", "disease": _MM, "has_sct": False},
+    ))
+    first, second = resp.data["comparisons"]
+    assert first == _entry("saved:1", reference_post_baseline=["stem cell transplant"])
+    assert second == _entry(
+        "saved:2", reference_post_baseline=["stem cell transplant"], cohort_post_baseline=["MRD status"],
+    )
+    assert compute_against.call_args.args[1] == []
+
+
+@pytest.mark.parametrize("reference_disease, cohort_disease, different", [
+    ("Multiple Myeloma", "Follicular Lymphoma", True),
+    ("Follicular Lymphoma", "Diffuse Large B-Cell Lymphoma", True),   # split by transformation
+    ("Follicular Lymphoma", "Follicular lymphoma", False),            # case variant, same disease
+    ("Follicular Lymphoma", " follicular lymphoma ", False),
+    ("Breast Cancer", "ER|ERBB2 Breast cancer", False),               # FHIR coding artifact
+    ("Multiple Myeloma", None, True),                                 # one cohort pools every disease
+    (None, None, False),
+])
+def test_compare_view_withholds_the_test_across_diseases(reference_disease, cohort_disease, different):
+    """As for cohort-vs-rest, survival is not compared across diseases."""
+    reference = {"_label": "ref", "stage": ["I"]}
+    cohort = {"_label": "saved:1", "stage": ["III"]}
+    if reference_disease:
+        reference["disease"] = reference_disease
+    if cohort_disease:
+        cohort["disease"] = cohort_disease
+    resp, compute_against, *_ = _run_compare(_body(cohort, reference=reference))
+
+    entry = resp.data["comparisons"][0]
+    assert entry["different_diseases"] is different
+    assert (entry["os"] is None) is different
+    assert len(compute_against.call_args.args[1]) == (0 if different else 1)
+
+
+def test_compare_view_decides_each_pair_independently():
+    resp, compute_against, _, qs = _run_compare(
+        _body(
+            {"_label": "saved:1", "disease": _MM, "stage": ["ISS Stage II"]},
+            {"_label": "saved:2", "disease": _MM, "age_min": 70},
+            {"_label": "saved:3", "disease": _MM, "stage": ["ISS Stage III"]},
+            {"_label": "saved:4", "disease": "Follicular Lymphoma"},
+        ),
+        overlaps={"saved:2": 5},
+    )
+    by_key = {c["key"]: c for c in resp.data["comparisons"]}
+    assert list(by_key) == ["saved:1", "saved:2", "saved:3", "saved:4"]
+    assert by_key["saved:1"]["os"] == {"hr": 1.5}
+    assert by_key["saved:2"]["os"] is None and by_key["saved:2"]["overlap"] == 5
+    assert by_key["saved:3"]["os"] == {"hr": 1.5}
+    assert by_key["saved:4"]["os"] is None and by_key["saved:4"]["different_diseases"] is True
+    compute_against.assert_called_once_with(qs["ref"], [qs["saved:1"], qs["saved:3"]])
+
+
+def test_compare_view_identical_cohorts_overlap_completely():
+    same = {"disease": _MM, "stage": ["ISS Stage I"]}
+    resp, *_ = _run_compare(_body({"_label": "saved:1", **same}), overlaps={"saved:1": 120})
+    assert resp.data["comparisons"][0]["overlap"] == 120
+    assert resp.data["comparisons"][0]["os"] is None
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"reference": {}, "cohorts": []},
+    {"reference": "disease=MM", "cohorts": [{"key": "a", "filters": {}}]},
+    {"reference": {}, "cohorts": [{"key": "a"}]},
+    {"reference": {}, "cohorts": [{"key": 3, "filters": {}}]},
+    {"reference": {}, "cohorts": [{"key": str(i), "filters": {}} for i in range(5)]},
+    # A saved cohort cannot hold more than 10 values per filter
+    {"reference": {}, "cohorts": [{"key": "a", "filters": {"stage": [str(i) for i in range(11)]}}]},
+    # Nested values cannot be filter values
+    {"reference": {"stage": [["I", "II"]]}, "cohorts": [{"key": "a", "filters": {}}]},
+    {"reference": {"age_min": {"gte": 60}}, "cohorts": [{"key": "a", "filters": {}}]},
+    {"reference": {}, "cohorts": [{"key": "a", "filters": {"gender": [{"x": 1}]}}]},
+])
+def test_compare_view_rejects_malformed_bodies(body):
+    resp, compute_against, seen, _ = _run_compare(body)
+    assert resp.status_code == 400
+    assert "detail" in resp.data
+    assert seen == []
+    compute_against.assert_not_called()
+
+
+def test_compare_view_does_not_cap_the_live_primary_cohort():
+    """Regression: the save-time cap of 10 values per filter was applied to the
+    reference too, so an 11-regimen primary cohort got a 400 and no table —
+    although GET /metrics/ draws that cohort's curves without complaint."""
+    regimens = [f"Regimen {i}" for i in range(11)]
+    resp, compute_against, seen, _ = _run_compare(_body(
+        {"_label": "saved:1", "disease": _MM, "stage": ["ISS Stage III"]},
+        reference={"_label": "ref", "disease": _MM, "first_line_therapy": regimens},
+    ))
+    assert resp.status_code == 200
+    assert seen[0]["first_line_therapy"] == regimens
+    assert resp.data["comparisons"][0]["os"] == {"hr": 1.5}
+
+
+@pytest.mark.parametrize("filters, expected_params", [
+    # Regression: each of these raised IndexError / AttributeError -> HTTP 500
+    ({"age_min": []}, {}),
+    ({"gender": [1]}, {"gender": ["1"]}),
+    ({"tp53_disruption": [True]}, {"tp53_disruption": ["true"]}),
+    # ... and the shapes the client actually sends
+    ({"has_sct": False, "age_min": 65, "age_max": 80.0, "gender": "male"},
+     {"has_sct": ["false"], "age_min": ["65"], "age_max": ["80"], "gender": ["male"]}),
+    ({"stage": ["ISS Stage I", "ISS Stage II"], "race": [], "mrd_status": None, "gender": ""},
+     {"stage": ["ISS Stage I", "ISS Stage II"]}),
+    ({"hemoglobin_min": 9.5, "tp53_disruption": True, "high_risk_cytogenetics": False},
+     {"hemoglobin_min": ["9.5"], "tp53_disruption": ["true"], "high_risk_cytogenetics": ["false"]}),
+])
+def test_compare_view_body_values_run_through_the_real_filter_code(filters, expected_params):
+    for as_reference in (True, False):
+        reference = {"_label": "ref", "disease": _MM, **(filters if as_reference else {})}
+        cohort = {"_label": "saved:1", "disease": _MM, **({} if as_reference else filters)}
+        resp, _, seen, _ = _run_compare(_body(cohort, reference=reference), real_filters=True)
+        assert resp.status_code == 200
+        params = dict(seen[0 if as_reference else 1])
+        assert params.pop("_label") and params.pop("disease") == [_MM]
+        assert params == expected_params
+
+
+def test_compare_view_requires_authentication():
+    resp = APIClient().post(_COMPARE_URL, _body({"_label": "saved:1"}), format="json")
+    assert resp.status_code in (401, 403)
+
+
+def test_compare_view_returns_the_org_scope_error():
+    from rest_framework.response import Response
+    client = APIClient()
+    client.force_authenticate(user=MagicMock(is_staff=False, is_authenticated=True))
+    denied = Response({"detail": "No visible organizations."}, status=403)
+    with patch("metrics.views.apply_org_scope", return_value=(None, denied)), \
+         patch("metrics.views.apply_cohort_filters") as filters:
+        resp = client.post(_COMPARE_URL, _body({"_label": "saved:1"}), format="json")
+    assert resp.status_code == 403
+    filters.assert_not_called()
+
+
+def test_compare_overlap_query_runs_through_the_real_filter_code():
+    """Unmocked: filter dicts must work with apply_cohort_filters, and the
+    overlap check must be 'cohort AND pk IN (reference)'."""
+    from cohorts.filters import apply_cohort_filters, request_from_filters
+    from metrics.views import _disease_key, _post_baseline_filters
+    from patients.models import PatientInfo
+
+    base = PatientInfo.objects.filter(organization__name__in=["Visible Org"])
+    reference_request = request_from_filters({"disease": "Mantle Cell Lymphoma", "gender": "male"})
+    cohort_request = request_from_filters({"disease": "Mantle Cell Lymphoma", "age_min": 60, "has_sct": True})
+    reference = apply_cohort_filters(reference_request, qs=base)
+    cohort = apply_cohort_filters(cohort_request, qs=base)
+    overlap = cohort.filter(pk__in=reference.values("pk"))
+
+    where = str(overlap.query).lower().split(" where ", 1)[1]
+    assert "patient_age" in where                       # the cohort's own filter
+    assert " in (select" in where and "gender" in where  # ... AND pk IN (reference)
+    assert where.count("visible org") == 2              # both arms are org-scoped
+
+    assert _post_baseline_filters(reference_request) == []
+    assert _post_baseline_filters(cohort_request) == ["stem cell transplant"]
+    # JSON booleans and blanks behave like their query-string forms
+    assert _post_baseline_filters(request_from_filters({"has_sct": False})) == ["stem cell transplant"]
+    assert _post_baseline_filters(request_from_filters({"refractory_status": "", "mrd_status": None})) == []
+    assert _disease_key(reference_request) == _disease_key(cohort_request) == "mantle cell lymphoma"
+    assert _disease_key(request_from_filters({})) == ""

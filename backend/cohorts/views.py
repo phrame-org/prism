@@ -168,6 +168,15 @@ THERAPY_MAP = {
 }
 
 
+def normalize_disease(name):
+    """Collapse FHIR coding artifacts (e.g. 'ER|ERBB2 Breast cancer') and
+    case variants (e.g. 'Follicular lymphoma') into canonical names."""
+    if "breast cancer" in name.lower():
+        return "Breast Cancer"
+    canonical = {d.lower(): d for d in THERAPY_MAP}
+    return canonical.get(name.strip().lower(), name)
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def form_settings(request):
@@ -184,14 +193,6 @@ def form_settings(request):
             return Response({"detail": "Organisation not found."}, status=status.HTTP_403_FORBIDDEN)
 
     disease_config = THERAPY_MAP.get(disease, THERAPY_MAP["Multiple Myeloma"])
-
-    def _normalize_disease(name):
-        """Collapse FHIR coding artifacts (e.g. 'ER|ERBB2 Breast cancer') and
-        case variants (e.g. 'Follicular lymphoma') into canonical names."""
-        if "breast cancer" in name.lower():
-            return "Breast Cancer"
-        canonical = {d.lower(): d for d in THERAPY_MAP}
-        return canonical.get(name.strip().lower(), name)
 
     # Pull distinct values actually present in the DB for this disease (scoped to org)
     # resolve_org_filter_names expands trust-umbrella orgs (e.g. HealthTree Trust)
@@ -226,7 +227,7 @@ def form_settings(request):
 
     disease_counts: dict[str, int] = {}
     for row in base_qs.values("disease").annotate(cnt=Count("id")):
-        normalized = _normalize_disease(row["disease"])
+        normalized = normalize_disease(row["disease"])
         disease_counts[normalized] = disease_counts.get(normalized, 0) + row["cnt"]
 
     # Sort diseases by patient count descending
