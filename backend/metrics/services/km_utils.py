@@ -7,6 +7,7 @@ from scipy import stats
 
 _Z95 = 1.96
 _DEFAULT_MIN_EVENTS = 10
+_DEFAULT_MAX_CENSOR_MARKS = 100
 
 
 def min_events():
@@ -17,6 +18,31 @@ def min_events():
     from django.conf import settings
 
     return getattr(settings, "KM_MIN_EVENTS", _DEFAULT_MIN_EVENTS)
+
+
+def max_censor_marks():
+    """
+    Most distinct censoring times a single curve may carry as tick marks.
+    Above this the marks merge into a solid bar along the curve and stop
+    carrying information, so they are withheld (and the UI says so) rather
+    than thinned — a thinned set would misstate where censoring happened.
+    Configurable via settings.KM_MAX_CENSOR_MARKS.
+    """
+    from django.conf import settings
+
+    return getattr(settings, "KM_MAX_CENSOR_MARKS", _DEFAULT_MAX_CENSOR_MARKS)
+
+
+def _life_table(times_events):
+    """
+    [(time, events, censored)] per distinct time, ascending. Times are bucketed
+    at display precision (0.1 month) so same-month observations merge — float
+    arithmetic on days / 30.44 otherwise yields distinct keys for equal times.
+    """
+    buckets = defaultdict(lambda: [0, 0])
+    for t, event in times_events:
+        buckets[round(t, 1)][0 if event else 1] += 1
+    return [(t, d, c) for t, (d, c) in sorted(buckets.items())]
 
 
 def _loglog_ci(survival, greenwood):
@@ -46,25 +72,16 @@ def km_curve(times_events):
     if not times_events:
         return []
 
-    buckets = defaultdict(lambda: {"d": 0, "c": 0})
-    for t, event in times_events:
-        t_key = round(t, 1)  # bucket at display precision so same-month events merge
-        if event:
-            buckets[t_key]["d"] += 1
-        else:
-            buckets[t_key]["c"] += 1
-
+    table     = _life_table(times_events)
     n         = len(times_events)
     at_risk   = n
     survival  = 1.0
     greenwood = 0.0  # running Greenwood variance sum: sum d/(n*(n-d))
     result    = [{"time": 0.0, "survival": 1.0, "at_risk": n,
                   "ci_lower": 1.0, "ci_upper": 1.0}]
-    last_time = max(buckets)
+    last_time = table[-1][0]
 
-    for t in sorted(buckets):
-        d = buckets[t]["d"]
-        c = buckets[t]["c"]
+    for t, d, c in table:
         if d > 0 and at_risk > 0:
             survival *= 1 - d / at_risk
             if at_risk != d:
@@ -121,12 +138,135 @@ def at_risk_monthly(times_events):
     return [n - bisect.bisect_left(times, m) for m in range(int(times[-1]) + 1)]
 
 
+def censor_times(times_events):
+    """Distinct censoring times at display precision (0.1 month), ascending."""
+    return sorted({round(t, 1) for t, event in times_events if not event})
+
+
+def median_follow_up(times_events):
+    """
+    Median follow-up by the reverse Kaplan-Meier method (Schemper & Smith
+    1996): the KM median with the roles swapped, so censoring is the event and
+    the endpoint censors. It estimates how long patients would have been
+    followed had none of them had the event — unlike the median of observed
+    times, it is not dragged down by early events.
+
+    Returns None when the reversed curve never reaches 50% — too few patients
+    are censored for the median to be estimable (always the case when every
+    patient had the event).
+    """
+    return km_median(km_curve([(t, not event) for t, event in times_events]))
+
+
+def last_observed_time(times_events):
+    """Largest observed time (event or censored) at display precision."""
+    return max(round(t, 1) for t, _ in times_events)
+
+
+def rmst(times_events, tau):
+    """
+    Restricted mean survival time: the area under the Kaplan-Meier curve from
+    0 to tau, i.e. the mean event-free time over the first tau months.
+
+    Returns (mean, variance), unrounded, or None for an empty group or a tau
+    that is not positive or lies beyond the group's last observed time (the KM
+    curve is undefined there, so the area would be an extrapolation).
+
+    Variance is the Greenwood plug-in estimator
+        sum_j A_j^2 * d_j / (n_j * (n_j - d_j)),  A_j = area under S from t_j to tau,
+    over event times t_j <= tau (Klein & Moeschberger; the form used by R's
+    survival::survfit and survRM2::rmst2). A step that takes the curve to zero
+    has A_j = 0 and contributes nothing.
+    """
+    if not times_events or not tau > 0 or tau > last_observed_time(times_events):
+        return None
+
+    at_risk  = len(times_events)
+    survival = 1.0
+    steps    = [(0.0, 1.0, 0.0)]  # (time, S from this time on, Greenwood term)
+    for t, d, c in _life_table(times_events):
+        if t > tau:
+            break
+        if d > 0:
+            survival *= 1 - d / at_risk
+            term = d / (at_risk * (at_risk - d)) if at_risk != d else 0.0
+            steps.append((t, survival, term))
+        at_risk -= d + c
+
+    area     = 0.0   # running area under S from the current step to tau
+    variance = 0.0
+    end      = tau
+    for t, s_from_t, term in reversed(steps):
+        area += s_from_t * (end - t)
+        variance += area * area * term
+        end = t
+    return area, variance
+
+
+def rmst_result(times_events, tau=None):
+    """
+    RMST with a 95% Wald CI for display: {tau, value, ci_lower, ci_upper}.
+    tau defaults to the group's last observed time — the longest horizon the
+    data can support without extrapolating. The CI is None when the variance
+    is not estimable (no event before tau, or a single patient).
+    Returns None for an empty group.
+    """
+    if not times_events:
+        return None
+    if tau is None:
+        tau = last_observed_time(times_events)
+    estimate = rmst(times_events, tau)
+    if estimate is None:
+        return None
+    mean, variance = estimate
+    half = _Z95 * math.sqrt(variance)
+    return {
+        "tau":      tau,
+        "value":    round(mean, 2),
+        "ci_lower": round(max(0.0, mean - half), 2) if variance > 0 else None,
+        "ci_upper": round(min(tau, mean + half), 2) if variance > 0 else None,
+    }
+
+
+def rmst_difference(te_comp, te_ref):
+    """
+    Difference in restricted mean survival time, te_comp minus te_ref, with a
+    95% Wald CI (variances of the two independent arms add).
+
+    tau is the smaller of the two arms' last observed times: the longest
+    horizon over which both curves are defined, so neither arm is extrapolated
+    (the survRM2 default). A positive difference means te_comp spent longer
+    event-free over the first tau months.
+    Returns None when either arm is empty; the CI is None when neither arm has
+    an event before tau.
+    """
+    if not te_comp or not te_ref:
+        return None
+    tau = min(last_observed_time(te_comp), last_observed_time(te_ref))
+    comp, ref = rmst(te_comp, tau), rmst(te_ref, tau)
+    if comp is None or ref is None:
+        return None
+    diff     = comp[0] - ref[0]
+    variance = comp[1] + ref[1]
+    half     = _Z95 * math.sqrt(variance)
+    return {
+        "tau":        tau,
+        "comparison": round(comp[0], 2),
+        "reference":  round(ref[0], 2),
+        "difference": round(diff, 2),
+        "ci_low":     round(diff - half, 2) if variance > 0 else None,
+        "ci_high":    round(diff + half, 2) if variance > 0 else None,
+    }
+
+
 def km_result(times_events):
     curve = km_curve(times_events)
     n = len(times_events)
     events = sum(1 for _, event in times_events if event)
     median_ci_lower, median_ci_upper = km_median_ci(curve)
     threshold = min_events()
+    marks = censor_times(times_events)
+    marks_limit = max_censor_marks()
     return {
         "curve": curve,
         "n": n,
@@ -138,6 +278,12 @@ def km_result(times_events):
         # Too few events to support conclusions — the UI must flag the curve.
         "low_events": n > 0 and events < threshold,
         "min_events": threshold,
+        # Tick marks for censored patients. None = withheld because the curve
+        # has more distinct censoring times than the chart can show legibly.
+        "censor_times": marks if len(marks) <= marks_limit else None,
+        "max_censor_marks": marks_limit,
+        "median_follow_up": median_follow_up(times_events),
+        "rmst": rmst_result(times_events),
     }
 
 
@@ -304,8 +450,9 @@ def log_rank_p(groups_te):
 def km_comparison(te_comp, te_ref):
     """
     Two-group comparison for display next to a KM chart: Cox hazard ratio
-    with 95% CI and log-rank p-value for te_comp vs te_ref (the reference).
-    Returns None when not estimable. `low_events` flags a comparison in which
+    with 95% CI and log-rank p-value for te_comp vs te_ref (the reference),
+    plus the difference in restricted mean survival time (see rmst_difference).
+    Returns None when the hazard ratio is not estimable. `low_events` flags a comparison in which
     either arm has fewer events than the configured threshold.
     """
     result = log_rank_hr(te_comp, te_ref)
@@ -326,6 +473,7 @@ def km_comparison(te_comp, te_ref):
         "events_reference":  events_ref,
         "low_events":        min(events_comp, events_ref) < threshold,
         "min_events":        threshold,
+        "rmst":              rmst_difference(te_comp, te_ref),
     }
 
 

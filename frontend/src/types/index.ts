@@ -317,6 +317,38 @@ export interface SurvivalLine {
   /** Fewer events than `min_events` — too thin to support conclusions. */
   low_events?: boolean
   min_events?: number
+  /**
+   * Distinct censoring times (0.1-month precision), for tick marks on the curve.
+   * null = withheld: the curve has more than `max_censor_marks` of them, too
+   * many to draw legibly. An empty list means nobody was censored.
+   */
+  censor_times?: number[] | null
+  max_censor_marks?: number
+  /** Reverse Kaplan-Meier median follow-up in months; null = not estimable. */
+  median_follow_up?: number | null
+  /** Restricted mean survival time over the first `tau` months; null for an empty group. */
+  rmst?: RMST | null
+}
+
+/** Area under the KM curve to `tau` months, with a 95% CI (null = not estimable). */
+export interface RMST {
+  tau: number
+  value: number
+  ci_lower: number | null
+  ci_upper: number | null
+}
+
+/**
+ * RMST of the comparison arm minus the reference arm, both to the same `tau`
+ * (the shorter of the two arms' follow-up). The CI is null when not estimable.
+ */
+export interface RMSTDifference {
+  tau: number
+  comparison: number
+  reference: number
+  difference: number
+  ci_low: number | null
+  ci_high: number | null
 }
 
 /** Two-group comparison: unadjusted Cox hazard ratio with 95% CI and log-rank p. */
@@ -332,6 +364,24 @@ export interface HazardRatio {
   /** Either arm has fewer events than `min_events`. */
   low_events: boolean
   min_events: number
+  rmst?: RMSTDifference | null
+}
+
+/**
+ * A saved cohort tested against the primary cohort (the reference arm) in
+ * compare mode. The test is withheld — os / pfs / efs all null — when the two
+ * cohorts share patients (`overlap` > 0) or either is selected on a
+ * post-baseline filter (`not_comparable` lists them).
+ */
+export interface CohortSurvivalComparison {
+  /** Series key of the saved cohort: 'saved:<id>'. */
+  key: string
+  /** Patients who are in both cohorts. */
+  overlap: number
+  not_comparable: string[]
+  os:  HazardRatio | null
+  pfs: HazardRatio | null
+  efs: HazardRatio | null
 }
 
 export interface HazardRatioRow extends HazardRatio {
@@ -360,6 +410,8 @@ export interface CohortSeries {
   color: string
   metrics: MetricsResponse | null
   loading: boolean
+  /** Saved cohorts only: survival tests against the primary cohort, once loaded. */
+  vsPrimary?: CohortSurvivalComparison | null
 }
 
 export interface SwitchingRow {

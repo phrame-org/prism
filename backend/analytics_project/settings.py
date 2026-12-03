@@ -27,6 +27,9 @@ def _env_threshold(name, default):
 
 KM_MIN_EVENTS = _env_threshold("KM_MIN_EVENTS", 10)
 RATE_MIN_N = _env_threshold("RATE_MIN_N", 10)
+# Censoring tick marks are drawn on a KM curve only up to this many distinct
+# censoring times; beyond it they are withheld rather than clutter the chart.
+KM_MAX_CENSOR_MARKS = _env_threshold("KM_MAX_CENSOR_MARKS", 100)
 
 if not _SECRET_KEY:
     if not DEBUG:

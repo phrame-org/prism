@@ -7,6 +7,7 @@ import { useAnalytics } from './hooks/useAnalytics'
 import { useAuth } from './hooks/useAuth'
 import type { AuthState } from './hooks/useAuth'
 import { useCohortComparison } from './hooks/useCohortComparison'
+import { useCohortSurvivalTests } from './hooks/useCohortSurvivalTests'
 import type { CohortFilters, SavedCohort } from './types'
 import { buildSeries, MAX_COMPARE_COHORTS } from './utils/cohortCompare'
 
@@ -44,6 +45,7 @@ function AuthenticatedApp({ auth }: { auth: AuthState }) {
   const [cohortDirty, setCohortDirty] = useState(false)
   const [compareCohorts, setCompareCohorts] = useState<SavedCohort[]>([])
   const { comparisons } = useCohortComparison(compareCohorts)
+  const survivalTests = useCohortSurvivalTests(filters, compareCohorts)
 
   const primaryLabel = activeCohortName
     ? (cohortDirty ? `${activeCohortName} (modified)` : activeCohortName)
@@ -51,6 +53,7 @@ function AuthenticatedApp({ auth }: { auth: AuthState }) {
   const series = buildSeries(
     { label: primaryLabel, metrics },
     comparisons.map(c => ({ id: c.cohort.id, label: c.cohort.name, metrics: c.metrics, loading: c.loading })),
+    survivalTests,
   )
 
   function handleToggleCompare(cohort: SavedCohort) {

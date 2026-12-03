@@ -10,7 +10,7 @@ import {
   ResponsiveContainer,
   ReferenceLine,
 } from 'recharts'
-import { atRiskAt, formatMedian, kmTicks, mergeKMCurves } from '../../utils/kmChartUtils'
+import { atRiskAt, formatFollowUp, formatMedian, formatRMST, kmTicks, mergeKMCurves } from '../../utils/kmChartUtils'
 import type { SubgroupSurvivalLine } from '../../types'
 import { ThinDataWarning } from './kmStats'
 
@@ -38,6 +38,28 @@ type ChartLine = SubgroupSurvivalLine & { color: string }
 type Row = Record<string, number>
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+
+const CENSOR_TICK_HALF_HEIGHT = 4
+
+/**
+ * Recharts `dot` renderer drawing a short vertical tick through the curve at
+ * each censoring time. Rows without a censoring for this line have no value
+ * and draw nothing.
+ */
+function censorTick(color: string) {
+  return function CensorTick({ cx, cy, index }: { cx?: number; cy?: number; index?: number }) {
+    if (cx == null || cy == null || Number.isNaN(cx) || Number.isNaN(cy)) return <g key={index} />
+    return (
+      <line
+        key={index}
+        className="km-censor-tick"
+        x1={cx} x2={cx} y1={cy - CENSOR_TICK_HALF_HEIGHT} y2={cy + CENSOR_TICK_HALF_HEIGHT}
+        stroke={color}
+        strokeWidth={1.25}
+      />
+    )
+  }
+}
 
 function KMTooltip({ active, payload, lines }: {
   active?: boolean
@@ -71,8 +93,15 @@ function KMTooltip({ active, payload, lines }: {
  * Shared Kaplan-Meier step chart for a set of labelled survival lines. Every
  * KM view in the app renders through this component so each curve always
  * carries its own uncertainty: a shaded 95% confidence band, n and event
- * counts, the median with its 95% CI, a number-at-risk table, and a warning
- * when a curve rests on too few events.
+ * counts, the median with its 95% CI, median follow-up, RMST with its
+ * horizon, censoring tick marks, a number-at-risk table, and a warning when a
+ * curve rests on too few events.
+ *
+ * Censoring marks are all-or-nothing per chart. The API withholds a curve's
+ * censoring times (`censor_times: null`) when it has more distinct ones than
+ * `max_censor_marks` — on a large cohort the ticks would merge into a bar.
+ * If any curve on the chart is withheld, no curve gets marks and a note says
+ * so: marks on some curves only would read as "the others had no censoring".
  *
  * Lines with no curve points are dropped from the plot and legend.
  */
@@ -88,9 +117,17 @@ export default function KMGroupChart({
     [lines, colors]
   )
 
+  // Curves whose censoring times the API withheld as too many to draw.
+  const marksWithheld = useMemo(() => validLines.filter((l) => l.censor_times === null), [validLines])
+  const showCensorMarks =
+    validLines.every((l) => Array.isArray(l.censor_times)) &&
+    validLines.some((l) => (l.censor_times?.length ?? 0) > 0)
+
   const chartData = useMemo(
-    () => mergeKMCurves(validLines.map((l, i) => ({ key: `g${i}`, curve: l.curve }))),
-    [validLines]
+    () => mergeKMCurves(validLines.map((l, i) => ({
+      key: `g${i}`, curve: l.curve, censorTimes: showCensorMarks ? l.censor_times : undefined,
+    }))),
+    [validLines, showCensorMarks]
   )
 
   const ticks = useMemo(
@@ -133,12 +170,39 @@ export default function KMGroupChart({
                 {' · n='}{line.n}
                 {line.events != null && ` · ${line.events} ${line.events === 1 ? 'event' : 'events'}`}
                 {' · '}{formatMedian(line)}
+                {formatFollowUp(line) && (
+                  <span title="Reverse Kaplan-Meier estimate: how long patients would have been followed had none of them had the event. NE = not estimable (too few patients censored).">
+                    {' · '}{formatFollowUp(line)}
+                  </span>
+                )}
+                {formatRMST(line.rmst) && (
+                  <span title="Restricted mean survival time: the average time without the event over the first τ months (the area under the curve up to τ). τ is this curve's last observed time.">
+                    {' · '}{formatRMST(line.rmst)}
+                  </span>
+                )}
               </span>
             </div>
           ))}
+          {showCensorMarks && (
+            <div className="flex items-center gap-1.5 text-xs text-gray-500">
+              <svg width="8" height="10" aria-hidden="true">
+                <line x1="4" x2="4" y1="1" y2="9" stroke="#6b7280" strokeWidth="1.25" />
+              </svg>
+              censored
+            </div>
+          )}
         </div>
         {legendExtra}
       </div>
+
+      {marksWithheld.length > 0 && (
+        <p className="text-[11px] text-gray-400 -mt-2 mb-3">
+          Censoring marks are not drawn: {marksWithheld.map((l) => l.label).join(', ')}{' '}
+          {marksWithheld.length === 1 ? 'has' : 'have'} more than{' '}
+          {marksWithheld[0].max_censor_marks ?? 'the maximum number of'} distinct censoring times,
+          too many to show legibly. The number-at-risk table shows how follow-up thins out.
+        </p>
+      )}
 
       <ResponsiveContainer width="100%" height={height}>
         <ComposedChart data={chartData} margin={MARGIN}>
@@ -194,6 +258,20 @@ export default function KMGroupChart({
               strokeWidth={2}
               dot={false}
               // Bands are static, so the curve must not lag behind them on a draw-in animation
+              isAnimationActive={false}
+            />
+          ))}
+          {/* Censoring ticks: an invisible line whose only drawn part is its dots */}
+          {showCensorMarks && validLines.map((line, i) => (
+            <Line
+              key={`${line.label}-${i}_censor`}
+              dataKey={`g${i}_censor`}
+              name={`g${i}_censor`}
+              stroke="none"
+              dot={censorTick(line.color)}
+              activeDot={false}
+              legendType="none"
+              tooltipType="none"
               isAnimationActive={false}
             />
           ))}

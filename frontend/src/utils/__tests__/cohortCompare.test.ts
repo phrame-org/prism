@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildSeries, COHORT_COLORS, MAX_SERIES, mergeCategorySeries, pctOf, seriesKey } from '../cohortCompare'
+import { buildSeries, COHORT_COLORS, MAX_SERIES, mergeCategorySeries, pctOf, savedKey, seriesKey } from '../cohortCompare'
 import type { MetricsResponse } from '../../types'
 
 const m = (count: number) => ({ cohort: { count } }) as unknown as MetricsResponse
@@ -19,6 +19,19 @@ describe('buildSeries', () => {
     expect(s).toHaveLength(MAX_SERIES)
     expect(s[4].key).toBe('saved:4')
     expect(s[4].loading).toBe(true)
+  })
+
+  it('attaches each saved cohort’s survival test by series key, never to the primary', () => {
+    const test = { key: 'saved:7', overlap: 3, not_comparable: [], os: null, pfs: null, efs: null }
+    const s = buildSeries(
+      { label: 'p', metrics: m(10) },
+      [{ id: 7, label: 'a', metrics: m(5) }, { id: 8, label: 'b', metrics: m(5) }],
+      { 'saved:7': test, primary: { ...test, key: 'primary' } },
+    )
+    expect(s[0].vsPrimary).toBeUndefined()
+    expect(s[1].vsPrimary).toBe(test)
+    expect(s[2].vsPrimary).toBeNull()          // not loaded yet
+    expect(savedKey(7)).toBe('saved:7')
   })
 })
 

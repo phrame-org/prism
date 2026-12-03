@@ -46,14 +46,31 @@ class _Rows:
         return self._rows
 
 
+def _compare(comparison_rows, reference_rows):
+    return {
+        key: km_comparison(times_events(comparison_rows), times_events(reference_rows))
+        for key, times_events in _ENDPOINTS
+    }
+
+
 def compute(qs, rest_qs):
     """
     qs: the cohort (comparison arm). rest_qs: everyone else in scope (reference).
     Returns {os, pfs, efs}; each is a km_comparison dict, or None when the
     comparison is not computable (an empty arm or no events).
     """
-    cohort, rest = _Rows(qs), _Rows(rest_qs)
-    return {
-        key: km_comparison(times_events(cohort), times_events(rest))
-        for key, times_events in _ENDPOINTS
-    }
+    return _compare(_Rows(qs), _Rows(rest_qs))
+
+
+def compute_against(reference_qs, cohort_qss):
+    """
+    Each cohort in cohort_qss (comparison arm) against one shared reference
+    cohort, fetching the reference rows once. The caller must have established
+    that every cohort is disjoint from the reference — the log-rank test and
+    the Cox model both assume two separate groups of patients.
+    Returns one {os, pfs, efs} dict per cohort, in order.
+    """
+    if not cohort_qss:
+        return []
+    reference = _Rows(reference_qs)
+    return [_compare(_Rows(qs), reference) for qs in cohort_qss]

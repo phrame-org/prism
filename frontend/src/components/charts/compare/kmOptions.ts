@@ -1,9 +1,9 @@
 import type { KMOption } from './KMCompare'
 
 export const SURVIVAL_OPTIONS: KMOption[] = [
-  { key: 'os',  label: 'OS',  pick: m => m.survival?.os },
-  { key: 'pfs', label: 'PFS', pick: m => m.survival?.pfs },
-  { key: 'efs', label: 'EFS', pick: m => m.survival?.efs },
+  { key: 'os',  label: 'OS',  pick: m => m.survival?.os, test: 'os' },
+  { key: 'pfs', label: 'PFS', pick: m => m.survival?.pfs, test: 'pfs' },
+  { key: 'efs', label: 'EFS', pick: m => m.survival?.efs, test: 'efs' },
 ]
 
 export const LANDMARK_OPTIONS: KMOption[] = [

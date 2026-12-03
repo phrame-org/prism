@@ -1,12 +1,14 @@
 from types import SimpleNamespace
 
 from django.http import QueryDict
+from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.utils import apply_org_scope
 from cohorts.filters import apply_cohort_filters
+from cohorts.saved_views import _FakeRequest, _validate_filter_cardinality
 from patients.models import PatientInfo
 from metrics.services import (
     response_rates,
@@ -184,3 +186,97 @@ def metrics(request):
         payload["survival_vs_rest"] = vs_rest
 
     return Response(payload)
+
+
+# The dashboard overlays the primary cohort with at most this many saved cohorts.
+MAX_COMPARE_COHORTS = 4
+
+
+def _bad_request(detail):
+    return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+
+
+def _parse_compare_body(data):
+    """Validate the compare payload; returns (reference_filters, cohorts, error)."""
+    if not isinstance(data, dict):
+        return None, None, "Request body must be a JSON object."
+    reference, cohorts = data.get("reference"), data.get("cohorts")
+    if not isinstance(reference, dict):
+        return None, None, "reference must be a JSON object of cohort filters."
+    if not isinstance(cohorts, list) or not 1 <= len(cohorts) <= MAX_COMPARE_COHORTS:
+        return None, None, f"cohorts must be a list of 1 to {MAX_COMPARE_COHORTS} cohorts."
+    for cohort in cohorts:
+        if (not isinstance(cohort, dict) or not isinstance(cohort.get("key"), str)
+                or not isinstance(cohort.get("filters"), dict)):
+            return None, None, "Each cohort needs a string key and a filters object."
+    for filters in [reference, *(c["filters"] for c in cohorts)]:
+        error = _validate_filter_cardinality(filters)
+        if error:
+            return None, None, error
+    return reference, cohorts, None
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def compare_cohorts(request):
+    """
+    Log-rank / hazard ratio / RMST difference for OS, PFS and EFS between the
+    dashboard's primary cohort (the reference arm) and each saved cohort it is
+    overlaid with in compare mode.
+
+    Body: {"reference": {<cohort filters>},
+           "cohorts": [{"key": "saved:12", "filters": {<cohort filters>}}, ...]}
+
+    The cohorts arrive as filter definitions — the same ones the client used to
+    fetch each curve — so the test always describes the curves on screen, and
+    the primary cohort does not have to be saved. It is a POST only because the
+    definitions do not fit a query string; nothing is written.
+
+    Saved cohorts are arbitrary filter sets and may share patients. A
+    two-sample test on overlapping groups is invalid (shared patients would
+    count in both arms as if independent), so each pair is tested only when:
+      - no patient (by primary key) is in both cohorts — otherwise `overlap`
+        carries the number of shared patients; and
+      - neither cohort is selected on a post-baseline filter — otherwise
+        `not_comparable` lists them, as for the cohort-vs-rest comparison
+        (immortal-time bias; see _POST_BASELINE_PARAMS).
+    A withheld pair has os / pfs / efs set to None and the UI states the reason.
+
+    Every cohort is built from one org-scoped base queryset, so a client cannot
+    widen its population by naming an org in the payload.
+    """
+    reference_filters, cohorts, error = _parse_compare_body(request.data)
+    if error:
+        return _bad_request(error)
+
+    base, err = apply_org_scope(PatientInfo.objects.all(), request.user)
+    if err:
+        return err
+
+    reference_request = _FakeRequest(reference_filters)
+    reference_qs = apply_cohort_filters(reference_request, qs=base)
+    reference_post_baseline = _post_baseline_filters(reference_request)
+
+    results, testable = [], []
+    for cohort in cohorts:
+        cohort_request = _FakeRequest(cohort["filters"])
+        qs = apply_cohort_filters(cohort_request, qs=base)
+        post_baseline = list(reference_post_baseline)
+        for label in _post_baseline_filters(cohort_request):
+            if label not in post_baseline:
+                post_baseline.append(label)
+        entry = {
+            "key": cohort["key"],
+            "overlap": qs.filter(pk__in=reference_qs.values("pk")).count(),
+            "not_comparable": post_baseline,
+            "os": None, "pfs": None, "efs": None,
+        }
+        results.append(entry)
+        if entry["overlap"] == 0 and not post_baseline:
+            testable.append((entry, qs))
+
+    compared = cohort_comparison.compute_against(reference_qs, [qs for _, qs in testable])
+    for (entry, _), stats in zip(testable, compared):
+        entry.update(stats)
+
+    return Response({"comparisons": results})

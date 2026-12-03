@@ -1,4 +1,4 @@
-import type { CohortSeries, MetricsResponse } from '../types'
+import type { CohortSeries, CohortSurvivalComparison, MetricsResponse } from '../types'
 
 /** The primary cohort plus up to four comparison cohorts. */
 export const MAX_SERIES = 5
@@ -8,6 +8,11 @@ export const MAX_COMPARE_COHORTS = MAX_SERIES - 1
 export const COHORT_COLORS = ['#0d9488', '#2563eb', '#d97706', '#7c3aed', '#dc2626'] as const
 
 export const PRIMARY_KEY = 'primary'
+
+/** Series key of a saved comparison cohort. */
+export function savedKey(id: number): string {
+  return `saved:${id}`
+}
 
 /** Recharts data key for the series at `index`. */
 export function seriesKey(index: number): string {
@@ -21,11 +26,14 @@ export function seriesKey(index: number): string {
 export function buildSeries(
   primary: { label: string; metrics: MetricsResponse | null },
   comparisons: { id: number; label: string; metrics: MetricsResponse | null; loading?: boolean }[],
+  /** Survival tests against the primary cohort, by series key; see useCohortSurvivalTests. */
+  vsPrimary: Record<string, CohortSurvivalComparison> = {},
 ): CohortSeries[] {
-  const all = [
+  const all: Omit<CohortSeries, 'color'>[] = [
     { key: PRIMARY_KEY, label: primary.label, metrics: primary.metrics, loading: false },
     ...comparisons.slice(0, MAX_COMPARE_COHORTS).map(c => ({
-      key: `saved:${c.id}`, label: c.label, metrics: c.metrics, loading: c.loading ?? false,
+      key: savedKey(c.id), label: c.label, metrics: c.metrics, loading: c.loading ?? false,
+      vsPrimary: vsPrimary[savedKey(c.id)] ?? null,
     })),
   ]
   return all.map((s, i) => ({ ...s, color: COHORT_COLORS[i % COHORT_COLORS.length] }))

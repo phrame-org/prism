@@ -1,5 +1,5 @@
 import type { HazardRatio } from '../../types'
-import { formatP } from '../../utils/kmChartUtils'
+import { formatP, formatRMSTDifference } from '../../utils/kmChartUtils'
 
 export function PValueBadge({ p, label = 'log-rank' }: { p: number | null | undefined; label?: string }) {
   if (p == null) return null
@@ -39,7 +39,8 @@ interface TableProps {
 }
 
 /**
- * Hazard ratio (95% CI) and log-rank p for one or more two-group comparisons.
+ * Hazard ratio (95% CI), log-rank p and RMST difference (95% CI, with its
+ * horizon τ) for one or more two-group comparisons.
  * Rows that are not computable say so rather than disappearing, and thin
  * comparisons are flagged — the numbers stay visible either way.
  */
@@ -47,6 +48,8 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
   if (rows.length === 0) return null
   const anyThin = rows.some((r) => r.stat?.low_events)
   const minEvents = rows.find((r) => r.stat)?.stat?.min_events
+  // The column appears only when the API supplied the statistic for some row.
+  const showRmst = rows.some((r) => r.stat?.rmst)
 
   return (
     <div className="mt-4">
@@ -58,7 +61,10 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
               <th className="text-left py-1.5 pr-4 font-semibold text-gray-600">Comparison</th>
               <th className="text-right py-1.5 px-2 font-semibold text-gray-600">Events / n ({armsLabel})</th>
               <th className="text-right py-1.5 px-2 font-semibold text-gray-600">HR (95% CI)</th>
-              <th className="text-right py-1.5 pl-2 font-semibold text-gray-600">Log-rank p</th>
+              <th className="text-right py-1.5 px-2 font-semibold text-gray-600">Log-rank p</th>
+              {showRmst && (
+                <th className="text-right py-1.5 pl-2 font-semibold text-gray-600">RMST difference (95% CI)</th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -80,12 +86,22 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
                     <td className="text-right py-1.5 px-2 text-gray-800 font-medium tabular-nums">
                       {stat.hr.toFixed(2)} ({stat.ci_low.toFixed(2)}–{stat.ci_high.toFixed(2)})
                     </td>
-                    <td className="text-right py-1.5 pl-2 text-gray-700 tabular-nums">
+                    <td className="text-right py-1.5 px-2 text-gray-700 tabular-nums">
                       {formatP(stat.p_value).replace(/^p (= )?/, '')}
                     </td>
+                    {showRmst && (
+                      <td className="text-right py-1.5 pl-2 text-gray-800 tabular-nums whitespace-nowrap">
+                        {stat.rmst ? (
+                          <>
+                            {formatRMSTDifference(stat.rmst)}
+                            <span className="ml-1.5 text-gray-500">τ = {stat.rmst.tau.toFixed(1)} mo</span>
+                          </>
+                        ) : <span className="text-gray-400">—</span>}
+                      </td>
+                    )}
                   </>
                 ) : (
-                  <td colSpan={3} className="text-right py-1.5 pl-2 text-gray-400">
+                  <td colSpan={showRmst ? 4 : 3} className="text-right py-1.5 pl-2 text-gray-400">
                     not estimable — too few events in one group for a finite estimate
                   </td>
                 )}
@@ -97,6 +113,11 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
       <p className="text-xs text-gray-400 mt-1.5">
         Exploratory, unadjusted comparison — not corrected for multiple testing or confounding.
         HR from an unadjusted Cox model with a Wald interval; HR &gt; 1 means higher hazard than the reference.
+        {showRmst && (
+          <> RMST difference: mean time without the event over the first τ months, comparison minus
+          reference (the area between the two curves); positive means longer than the reference.
+          τ is the shorter of the two groups’ follow-up, so neither curve is extrapolated.</>
+        )}
         {anyThin && minEvents != null && (
           <> Rows marked “few events” have an arm with fewer than {minEvents} events and are unreliable.</>
         )}

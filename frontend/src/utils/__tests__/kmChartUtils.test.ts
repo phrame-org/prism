@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { mergeKMCurves } from '../kmChartUtils'
-import { atRiskAt, formatMedian, formatP, formatRateCI, kmTicks } from '../kmChartUtils'
+import {
+  atRiskAt, formatFollowUp, formatMedian, formatP, formatRateCI, formatRMST, formatRMSTDifference, kmTicks,
+} from '../kmChartUtils'
 
 describe('mergeKMCurves', () => {
   it('stops each curve at its observed follow-up and omits empty groups', () => {
@@ -265,5 +267,89 @@ describe('formatRateCI', () => {
     expect(formatRateCI({ pct: 50, ci_low: 25.4, ci_high: 74.6 })).toBe('50.0% (95% CI 25.4–74.6)')
     expect(formatRateCI({ pct: 50, ci_low: null, ci_high: null })).toBe('50.0%')
     expect(formatRateCI({ pct: 50 })).toBe('50.0%')
+  })
+})
+
+describe('mergeKMCurves — censoring marks', () => {
+  const curve = [
+    { time: 0, survival: 1 },
+    { time: 6, survival: 0.8 },
+    { time: 12, survival: 0.5 },
+    { time: 20, survival: 0.5 },
+  ]
+
+  it('adds a row at each censoring time carrying the curve’s survival there', () => {
+    const result = mergeKMCurves([{ key: 'g0', curve, censorTimes: [3, 9, 20] }])
+    expect(result.map((r) => r.time)).toEqual([0, 3, 6, 9, 12, 20])
+    expect(result.find((r) => r.time === 3)).toEqual({ time: 3, g0: 1, g0_censor: 1 })
+    expect(result.find((r) => r.time === 9)).toEqual({ time: 9, g0: 0.8, g0_censor: 0.8 })
+    expect(result.find((r) => r.time === 20)).toEqual({ time: 20, g0: 0.5, g0_censor: 0.5 })
+    expect(result.find((r) => r.time === 6)).not.toHaveProperty('g0_censor')
+  })
+
+  it('puts a mark tied with an event on the lower step', () => {
+    // Censored at the same time as an event: still at risk for it, per KM convention.
+    const result = mergeKMCurves([{ key: 'g0', curve, censorTimes: [6] }])
+    expect(result.find((r) => r.time === 6)).toEqual({ time: 6, g0: 0.8, g0_censor: 0.8 })
+  })
+
+  it('marks only the curve that was censored at that time', () => {
+    const result = mergeKMCurves([
+      { key: 'g0', curve, censorTimes: [9] },
+      { key: 'g1', curve: [{ time: 0, survival: 1 }, { time: 12, survival: 0.9 }], censorTimes: [] },
+    ])
+    expect(result.find((r) => r.time === 9)).toEqual({ time: 9, g0: 0.8, g0_censor: 0.8, g1: 1 })
+  })
+
+  it('emits no censor keys when censoring times are absent or withheld', () => {
+    for (const censorTimes of [undefined, null]) {
+      const result = mergeKMCurves([{ key: 'g0', curve, censorTimes }])
+      expect(result).toHaveLength(4)
+      expect(result.some((r) => 'g0_censor' in r)).toBe(false)
+    }
+  })
+
+  it('ignores censoring times for an empty curve', () => {
+    expect(mergeKMCurves([{ key: 'g0', curve: [], censorTimes: [3, 9] }])).toEqual([])
+  })
+})
+
+describe('formatFollowUp', () => {
+  it('formats the reverse-KM median, NE when not estimable, nothing when absent', () => {
+    expect(formatFollowUp({ median_follow_up: 28.44 })).toBe('median follow-up 28.4 mo')
+    expect(formatFollowUp({ median_follow_up: null })).toBe('median follow-up NE')
+    expect(formatFollowUp({})).toBeNull()
+  })
+})
+
+describe('formatRMST', () => {
+  it('always states the horizon', () => {
+    expect(formatRMST({ tau: 35, value: 23.29, ci_lower: 17.75, ci_upper: 28.83 }))
+      .toBe('RMST 23.3 mo (95% CI 17.8–28.8; τ = 35.0 mo)')
+    expect(formatRMST({ tau: 24, value: 24, ci_lower: null, ci_upper: null }))
+      .toBe('RMST 24.0 mo (τ = 24.0 mo)')
+  })
+
+  it('returns null when the API sent none', () => {
+    expect(formatRMST(null)).toBeNull()
+    expect(formatRMST(undefined)).toBeNull()
+  })
+})
+
+describe('formatRMSTDifference', () => {
+  const diff = (difference: number, ci_low: number | null, ci_high: number | null) =>
+    ({ tau: 23, comparison: 0, reference: 0, difference, ci_low, ci_high })
+
+  it('signs the difference and both limits', () => {
+    expect(formatRMSTDifference(diff(9.24, 5.17, 13.31))).toBe('+9.2 mo (+5.2 to +13.3)')
+    expect(formatRMSTDifference(diff(-3.12, -7.08, 0.84))).toBe('−3.1 mo (−7.1 to +0.8)')
+  })
+
+  it('does not sign a value that rounds to zero', () => {
+    expect(formatRMSTDifference(diff(-0.04, -2.5, 2.42))).toBe('0.0 mo (−2.5 to +2.4)')
+  })
+
+  it('omits the interval when it is not estimable', () => {
+    expect(formatRMSTDifference(diff(0, null, null))).toBe('0.0 mo')
   })
 })
