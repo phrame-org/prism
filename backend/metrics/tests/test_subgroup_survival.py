@@ -239,3 +239,51 @@ def test_p_value_is_float_or_none():
     result = compute(qs)
     p = result["by_stage"]["os_p"]
     assert p is None or (isinstance(p, float) and 0.0 <= p <= 1.0)
+
+
+# ---------------------------------------------------------------------------
+# Hazard ratios between subgroups
+# ---------------------------------------------------------------------------
+
+def _dying_stage_qs(stage_deaths):
+    """stage_deaths: {stage: [death dates]} — every patient starts 2015-01-01."""
+    rows = []
+    for stage, deaths in stage_deaths.items():
+        for death in deaths:
+            row = _os_row(D(2015, 1, 1), death=death)
+            row["stage"] = stage
+            row["cytogenic_markers"] = "del(17p)"
+            row["stem_cell_transplant_history"] = "Autologous SCT"
+            row["mrd_status"] = None
+            rows.append(row)
+    return _FakeQS(rows)
+
+
+def test_stage_hazard_ratios_are_against_the_first_stage():
+    qs = _dying_stage_qs({
+        "ISS Stage I":   [D(2024 + i // 4, 1 + i % 12, 1) for i in range(12)],
+        "ISS Stage III": [D(2016 + i, 6, 1) for i in range(12)],     # 2016-2027, overlapping
+    })
+    by_stage = compute(qs)["by_stage"]
+
+    assert len(by_stage["os_hr"]) == 1
+    hr = by_stage["os_hr"][0]
+    assert (hr["comparison"], hr["reference"]) == ("ISS Stage III", "ISS Stage I")
+    assert hr["hr"] > 1
+    assert hr["ci_low"] < hr["hr"] < hr["ci_high"]
+    assert hr["p_value"] == by_stage["os_p"]
+    assert by_stage["pfs_hr"][0]["reference"] == "ISS Stage I"
+
+
+def test_single_subgroup_has_no_hazard_ratio():
+    by_stage = compute(_make_stage_qs(["ISS Stage I"] * 4))["by_stage"]
+    assert by_stage["os_hr"] == []
+    assert by_stage["pfs_hr"] == []
+
+
+def test_subgroup_lines_carry_uncertainty_fields():
+    by_stage = compute(_make_stage_qs(["ISS Stage I"] * 4))["by_stage"]
+    line = by_stage["os"][0]
+    assert line["low_events"] is True          # 4 patients, nobody died
+    assert line["at_risk_monthly"][0] == 4
+    assert "median_ci_lower" in line and "median_ci_upper" in line

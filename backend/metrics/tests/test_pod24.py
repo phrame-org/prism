@@ -209,3 +209,93 @@ def test_compute_empty_queryset():
     assert all(g["count"] == 0 for g in groups.values())
     assert all(line["n"] == 0 and line["curve"] == [] for line in result["os"])
     assert result["os_p"] is None
+
+
+# ---------------------------------------------------------------------------
+# Uncertainty: POD24 rate CI and hazard ratio
+# ---------------------------------------------------------------------------
+
+def _progressed(start, month):
+    return _row(first_line_start_date=start,
+                first_line_end_date=_months_after(start, month),
+                first_line_outcome="Progressive Disease",
+                last_treatment=_months_after(start, month + 6))
+
+
+def _event_free(start, follow_up_months):
+    return _row(first_line_start_date=start,
+                last_treatment=_months_after(start, follow_up_months))
+
+
+def test_pod24_rate_is_the_km_estimate_at_24_months():
+    """Everyone followed past 24 months: KM equals the simple proportion."""
+    start = D(2015, 1, 1)
+    rows = [_progressed(start, 10) for _ in range(3)] + [_event_free(start, 48) for _ in range(9)]
+    rate = compute(_FakeQS(rows))["pod24_rate"]
+    assert (rate["count"], rate["n"], rate["pct"]) == (3, 12, 25.0)
+    assert rate["ci_low"] < 25.0 < rate["ci_high"]
+    assert rate["ci_high"] - rate["ci_low"] > 30      # n = 12 -> wide interval
+
+
+def test_pod24_rate_is_not_inflated_by_short_follow_up():
+    """Regression: a recently treated cohort — 15 early progressors, 80 patients
+    event-free but followed < 24 months, 5 event-free past 24 months. Counting
+    only "evaluable" patients gives 15/20 = 75%; the censored patients were at
+    risk while observed and must hold the estimate down."""
+    start = D(2015, 1, 1)
+    rows = (
+        [_progressed(start, 6 + i) for i in range(15)]             # months 6-20
+        + [_event_free(start, 22) for _ in range(80)]
+        + [_event_free(start, 40) for _ in range(5)]
+    )
+    result = compute(_FakeQS(rows))
+    rate = result["pod24_rate"]
+    assert (rate["count"], rate["n"]) == (15, 100)
+    assert rate["pct"] == 15.0                          # not 75.0
+    assert rate["ci_low"] < 15.0 < rate["ci_high"] < 30
+    # the group tiles still report the classification counts
+    assert {g["key"]: g["count"] for g in result["groups"]} == {
+        "pod24": 15, "no_pod24": 5, "unevaluable": 80,
+    }
+
+
+def test_pod24_rate_ignores_progression_after_24_months():
+    start = D(2015, 1, 1)
+    rows = [_progressed(start, 30) for _ in range(4)] + [_event_free(start, 60) for _ in range(8)]
+    rate = compute(_FakeQS(rows))["pod24_rate"]
+    assert (rate["count"], rate["pct"]) == (0, 0.0)
+    assert rate["ci_low"] is None and rate["ci_high"] is None   # no event yet: no interval
+
+
+def test_pod24_rate_flags_too_few_events(settings):
+    start = D(2015, 1, 1)
+    rows = [_progressed(start, 10) for _ in range(3)] + [_event_free(start, 48) for _ in range(9)]
+    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is True     # 3 events < 10
+    settings.KM_MIN_EVENTS = 3
+    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is False
+
+
+def test_pod24_hazard_ratio_is_against_the_no_pod24_group():
+    start = D(2010, 1, 1)
+    rows = (
+        # POD24: progressed at 10 mo, died 30-41 mo
+        [_row(first_line_start_date=start,
+              first_line_end_date=_months_after(start, 10),
+              first_line_outcome="Progressive Disease",
+              death_date=_months_after(start, 30 + i)) for i in range(12)]
+        # No POD24: died 34-78 mo (overlaps the POD24 arm after the landmark)
+        + [_row(first_line_start_date=start,
+                death_date=_months_after(start, 34 + 4 * i)) for i in range(12)]
+    )
+    result = compute(_FakeQS(rows))
+    assert len(result["os_hr"]) == 1
+    hr = result["os_hr"][0]
+    assert (hr["comparison"], hr["reference"]) == ("POD24", "No POD24")
+    assert hr["hr"] > 1 and hr["ci_low"] > 1
+    assert hr["p_value"] == result["os_p"]
+
+
+def test_pod24_empty_queryset_has_no_comparison():
+    result = compute(_FakeQS([]))
+    assert result["os_hr"] == []
+    assert result["pod24_rate"]["n"] == 0 and result["pod24_rate"]["ci_low"] is None

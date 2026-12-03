@@ -97,3 +97,57 @@ def test_empty_queryset():
     result = compute(_FakeQS([]))
     assert result["pathways"] == []
     assert result["min_n"] == pathway_outcomes.MIN_N
+
+
+# ---------------------------------------------------------------------------
+# Comparison statistics across pathways
+# ---------------------------------------------------------------------------
+
+def _dying_rows(first, second, death_years):
+    return [_row(first, second, death=D(y, 1, 1)) for y in death_years]
+
+
+def test_pathways_carry_log_rank_and_hr_against_the_most_common_pathway():
+    rows = (
+        _dying_rows("BR", "R2", [2030 + i for i in range(12)])      # most common, late deaths
+        + _dying_rows("BR", "BR", [2021] * 4 + [2023] * 3 + [2031] * 3)  # mostly early, overlapping
+    )
+    result = compute(_FakeQS(rows))
+
+    assert result["os_p"] is not None and result["os_p"] < 0.05
+    assert len(result["os_hr"]) == 1
+    hr = result["os_hr"][0]
+    assert (hr["comparison"], hr["reference"]) == ("BR → BR", "BR → R2")
+    assert hr["hr"] > 1 and hr["ci_low"] > 1
+    assert hr["low_events"] is False
+
+
+def test_regimens_that_shorten_to_the_same_label_stay_distinguishable():
+    rows = (
+        _dying_rows("THP (Paclitaxel)", "T-DM1", [2030 + i for i in range(8)])
+        + _dying_rows("THP (Docetaxel)", "T-DM1", [2022 + 2 * i for i in range(6)])
+    )
+    result = compute(_FakeQS(rows))
+    labels = [p["label"] for p in result["pathways"]]
+    assert labels == ["THP → T-DM1", "THP (Docetaxel) → T-DM1"]
+    assert len(set(labels)) == 2
+    assert [(r["comparison"], r["reference"]) for r in result["os_hr"]] == [
+        ("THP (Docetaxel) → T-DM1", "THP → T-DM1"),
+    ]
+
+
+def test_single_pathway_has_no_comparison():
+    result = compute(_FakeQS(_combo_rows("BR", "R2", 6)))
+    assert result["os_p"] is None
+    assert result["os_hr"] == []
+
+
+def test_pathway_os_is_flagged_when_events_are_thin():
+    result = compute(_FakeQS(_combo_rows("BR", "R2", 6)))
+    assert result["pathways"][0]["os"]["events"] == 6
+    assert result["pathways"][0]["os"]["low_events"] is True
+
+
+def test_empty_queryset_has_empty_comparison():
+    result = compute(_FakeQS([]))
+    assert result["os_p"] is None and result["os_hr"] == []

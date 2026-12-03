@@ -14,6 +14,19 @@ DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
 # Scope survey responses to the active cohort through the respondent's person (#99).
 # Off: it hid every respondent who is not a patient.
 SURVEY_COHORT_SCOPING = os.environ.get("SURVEY_COHORT_SCOPING", "false").lower() == "true"
+# Thin-cohort thresholds: a Kaplan-Meier curve or comparison with fewer events,
+# or a rate with a smaller denominator, is flagged as unreliable in the UI.
+def _env_threshold(name, default):
+    """Positive int from the environment; blank or invalid values fall back to
+    the default rather than taking the app down over a display threshold."""
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
+KM_MIN_EVENTS = _env_threshold("KM_MIN_EVENTS", 10)
+RATE_MIN_N = _env_threshold("RATE_MIN_N", 10)
 
 if not _SECRET_KEY:
     if not DEBUG:

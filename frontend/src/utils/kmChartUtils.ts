@@ -36,3 +36,62 @@ export function mergeKMCurves(
     return point
   })
 }
+
+const TICK_STEPS = [1, 2, 3, 6, 12, 24, 36, 60, 120]
+
+/**
+ * Whole-month x-axis ticks covering [0, maxTime], using a clinically familiar
+ * step (1, 3, 6, 12… months). The last tick is >= maxTime so the axis domain
+ * can be [0, lastTick] — which lets the number-at-risk table line up with it.
+ */
+export function kmTicks(maxTime: number, maxTicks = 8): number[] {
+  if (!(maxTime > 0)) return [0]
+  const step =
+    TICK_STEPS.find((s) => maxTime / s <= maxTicks) ??
+    Math.ceil(maxTime / maxTicks / 120) * 120
+  const last = Math.ceil(maxTime / step) * step
+  const ticks: number[] = []
+  for (let t = 0; t <= last; t += step) ticks.push(t)
+  return ticks
+}
+
+/**
+ * Number at risk at whole month `t`, from the API's monthly at-risk series.
+ * Returns null when the series is absent (table cannot be drawn) and 0 past
+ * the end of follow-up.
+ */
+export function atRiskAt(atRiskMonthly: number[] | undefined, t: number): number | null {
+  if (!atRiskMonthly || atRiskMonthly.length === 0) return null
+  return atRiskMonthly[t] ?? 0
+}
+
+/** p-value as shown on charts: "p < 0.001", "p = 0.032", "p = 0.41". */
+export function formatP(p: number): string {
+  if (p < 0.001) return 'p < 0.001'
+  return p < 0.05 ? `p = ${p.toFixed(3)}` : `p = ${p.toFixed(2)}`
+}
+
+/**
+ * Median with its 95% CI: "median 23.0 mo (95% CI 13.0–NE)".
+ * NE = limit not estimable within follow-up. The CI is omitted when the API
+ * did not supply one.
+ */
+export function formatMedian(line: {
+  median: number | null
+  median_ci_lower?: number | null
+  median_ci_upper?: number | null
+}): string {
+  const point = line.median != null ? `median ${line.median.toFixed(1)} mo` : 'median not reached'
+  const { median_ci_lower: lo, median_ci_upper: hi } = line
+  if (lo === undefined && hi === undefined) return point
+  if (lo == null && hi == null) return line.median != null ? `${point} (95% CI not estimable)` : point
+  const fmt = (v: number | null | undefined) => (v != null ? v.toFixed(1) : 'NE')
+  return `${point} (95% CI ${fmt(lo)}–${fmt(hi)})`
+}
+
+/** "50.0% (95% CI 25.4–74.6)"; the CI is omitted when unavailable. */
+export function formatRateCI(r: { pct: number; ci_low?: number | null; ci_high?: number | null }): string {
+  const point = `${r.pct.toFixed(1)}%`
+  if (r.ci_low == null || r.ci_high == null) return point
+  return `${point} (95% CI ${r.ci_low.toFixed(1)}–${r.ci_high.toFixed(1)})`
+}

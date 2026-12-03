@@ -88,13 +88,14 @@ def pfs_km(qs):
 
 # ── EFS ───────────────────────────────────────────────────────────────────────
 
-def efs_km(qs):
+def _efs_times_events(qs):
     """
     EFS: from 1st-line start to the earliest of:
       - Start of 2nd-line therapy (treatment change = event)
       - PD at 1st line (if no 2nd line)
       - Death
     Censored at 1st-line end if no event and patient alive.
+    Returns raw [(duration_months, event)] list.
     """
     rows = qs.values(
         "first_line_start_date", "first_line_end_date", "first_line_outcome",
@@ -130,7 +131,11 @@ def efs_km(qs):
         if duration <= 0:
             continue
         times_events.append((duration, event))
-    return _km_result(times_events)
+    return times_events
+
+
+def efs_km(qs):
+    return _km_result(_efs_times_events(qs))
 
 
 # ── Landmark OS ───────────────────────────────────────────────────────────────

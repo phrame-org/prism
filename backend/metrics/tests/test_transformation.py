@@ -285,3 +285,22 @@ def test_non_fl_request_skips_transformation(api_client):
     assert "transformation" not in resp.data
     t_compute.assert_not_called()
     assert all(c.kwargs == {"qs": fake_base} for c in mock_acf.call_args_list)
+
+
+# ---------------------------------------------------------------------------
+# Uncertainty: transformation rate CI
+# ---------------------------------------------------------------------------
+
+def test_transformation_rate_carries_wilson_ci():
+    rows = [_transformed() for _ in range(2)] + [_row(transformed_to_dlbcl=False) for _ in range(18)]
+    result = compute(_FakeQS(rows))
+    rate = result["transformed_rate"]
+    assert (rate["count"], rate["n"], rate["pct"]) == (2, 20, 10.0)
+    assert rate["pct"] == result["transformed_pct"]
+    assert rate["ci_low"] < 10.0 < rate["ci_high"]
+    assert rate["low_n"] is False
+
+
+def test_transformation_rate_with_no_evaluable_patients():
+    rate = compute(_FakeQS([_row()]))["transformed_rate"]
+    assert rate["n"] == 0 and rate["ci_low"] is None and rate["low_n"] is False

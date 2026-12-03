@@ -45,7 +45,9 @@ Switch with `/model claude-opus-4-8` or toggle `/fast`.
 | Read model | `backend/patients/models.py` — `PatientInfo` (`managed=False`) |
 | Cohort filtering | `backend/cohorts/filters.py` — `apply_cohort_filters` |
 | Shared clinical Q objects | `backend/metrics/services/clinical_filters.py` — `HIGH_RISK_CYTO`, `HAS_SCT`, `NO_SCT` |
-| KM estimator | `backend/metrics/services/km_utils.py` — `km_curve`, `km_median`, `km_result` |
+| KM estimator + comparisons | `backend/metrics/services/km_utils.py` — `km_curve`, `km_median`, `km_result`, `log_rank_p`, `km_comparison`, `pairwise_hr` |
+| Rates with CI | `backend/metrics/services/stats_utils.py` — `rate`, `wilson_ci` |
+| Cohort vs. rest comparison | `backend/metrics/services/cohort_comparison.py` |
 | Survival services | `backend/metrics/services/survival.py` — `os_km`, `pfs_km`, `efs_km` |
 | Subgroup survival | `backend/metrics/services/subgroup_survival.py` — stratified KM by stage/cyto/SCT |
 | TTNT service | `backend/metrics/services/ttnt.py` |
@@ -55,7 +57,9 @@ Switch with `/model claude-opus-4-8` or toggle `/fast`.
 | Cohort API | `backend/cohorts/views.py`, `backend/cohorts/saved_views.py` |
 | Auth | `backend/accounts/` — Identity model, JWT views |
 | TypeScript types | `frontend/src/types/index.ts` — `MetricsResponse`, `SurvivalLine`, etc. |
-| KM chart utility | `frontend/src/utils/kmChartUtils.ts` — `mergeKMCurves` |
+| KM chart utility | `frontend/src/utils/kmChartUtils.ts` — `mergeKMCurves`, `kmTicks`, `formatMedian`, `formatP` |
+| Shared KM chart | `frontend/src/components/charts/KMGroupChart.tsx` — the only KM renderer |
+| Shared stats UI | `frontend/src/components/charts/kmStats.tsx` — `HazardRatioTable`, `PValueBadge`, `ThinDataWarning` |
 | Chart components | `frontend/src/components/charts/` |
 | Dashboard | `frontend/src/components/Dashboard/index.tsx` |
 | API client | `frontend/src/api/client.ts` |
@@ -151,13 +155,17 @@ from metrics.services.clinical_filters import HIGH_RISK_CYTO, HAS_SCT, NO_SCT
 from metrics.services.km_utils import km_curve, km_median, km_result
 ```
 
-### Frontend: KM Chart Data
+### Frontend: KM Charts
 
-`mergeKMCurves` lives in `frontend/src/utils/kmChartUtils.ts`. Import from there — never copy-paste into chart components:
+Every Kaplan-Meier chart renders through `KMGroupChart` (`frontend/src/components/charts/KMGroupChart.tsx`). Never hand-roll a Recharts KM chart in a component — the shared chart is what guarantees the confidence band, n/events, median CI, number-at-risk table and thin-cohort warning appear everywhere:
 
 ```typescript
-import { mergeKMCurves } from '../../utils/kmChartUtils'
+import KMGroupChart from './KMGroupChart'
+
+<KMGroupChart lines={[{ label: 'OS', ...data.os }]} xLabel="Months from 1st-line start" />
 ```
+
+`mergeKMCurves` lives in `frontend/src/utils/kmChartUtils.ts` and is used by `KMGroupChart`; import it from there if you ever need merged curve data elsewhere.
 
 ---
 
@@ -179,7 +187,7 @@ Add the new field as **optional** (`?`) to `MetricsResponse`. Use `NonNullable<M
 
 ### 4. Chart Component (`frontend/src/components/charts/`)
 
-Create a new chart component. For KM curves, use `mergeKMCurves` and wrap expensive `chartData` computation in `useMemo`. Use `type MyData = NonNullable<MetricsResponse['my_field']>` for the Props interface.
+Create a new chart component. For KM curves, render through `KMGroupChart` (wrap the `lines` array in `useMemo`). For group comparisons add a `HazardRatioTable`; for rates show the interval from `rate()`. Use `type MyData = NonNullable<MetricsResponse['my_field']>` for the Props interface.
 
 ### 5. Dashboard (`frontend/src/components/Dashboard/index.tsx`)
 
@@ -205,6 +213,13 @@ standard_risk = tested.exclude(HIGH_RISK_CYTO)
 ```
 
 **KM time bucketing**: Round event times to 1 decimal place (`round(t, 1)`) **before** using as a bucket key. Float arithmetic on `days / 30.44` otherwise produces distinct keys for times that should merge, causing duplicate time points in the output curve.
+
+**Every estimate carries its uncertainty**: a chart must never show a bare point estimate that a reader could over-interpret.
+
+- KM curves: build results with `km_result` (95% log-log Greenwood band, Brookmeyer-Crowley median CI, monthly at-risk counts, `low_events` flag) and render with `KMGroupChart`. Never hide a thin curve — flag it.
+- Group comparisons: use `km_comparison` / `pairwise_hr` (unadjusted Cox HR with 95% CI + log-rank p; `None` when no finite estimate exists). These are unadjusted and exploratory; the UI says so via `HazardRatioTable`.
+- Rates (ORR, CR rates, any outcome proportion): build with `stats_utils.rate` (Wilson 95% CI + `low_n` flag) and display the interval.
+- Thresholds are settings, not literals: `KM_MIN_EVENTS` (default 10) and `RATE_MIN_N` (default 10).
 
 **KM at_risk convention**: `at_risk` in each output point records the count **before** events at that time step, per KM convention. The `at_risk > 0` guard prevents division by zero.
 

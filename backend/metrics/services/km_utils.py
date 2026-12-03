@@ -1,8 +1,34 @@
+import bisect
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 from scipy import stats
+
+_Z95 = 1.96
+_DEFAULT_MIN_EVENTS = 10
+
+
+def min_events():
+    """
+    Events threshold below which a KM estimate or comparison is flagged as too
+    thin to support conclusions. Configurable via settings.KM_MIN_EVENTS.
+    """
+    from django.conf import settings
+
+    return getattr(settings, "KM_MIN_EVENTS", _DEFAULT_MIN_EVENTS)
+
+
+def _loglog_ci(survival, greenwood):
+    """
+    95% CI for S(t) from Greenwood's variance on the complementary log-log
+    scale (Kalbfleisch & Prentice). Unlike the plain Wald interval it always
+    stays inside [0, 1] and behaves sensibly for small cohorts.
+    Only defined for 0 < S < 1.
+    """
+    se = math.sqrt(greenwood) / abs(math.log(survival))
+    theta = math.exp(_Z95 * se)
+    return survival ** theta, survival ** (1 / theta)
 
 
 def km_curve(times_events):
@@ -10,7 +36,12 @@ def km_curve(times_events):
     Kaplan-Meier estimator.
     times_events: list of (duration_months, event) where event=True means the endpoint occurred.
     Returns list of {time, survival, at_risk, ci_lower, ci_upper} step points.
-    CI is computed via Greenwood's formula (plain linear / Wald interval on S).
+
+    CI is the 95% log-log (complementary log-log) interval on Greenwood's
+    variance. Before the first event S = 1 and the interval is degenerate
+    [1, 1]. If the curve reaches 0 the variance is undefined: the lower bound
+    is 0 and the upper bound is carried forward from the previous step, so the
+    band never collapses to false certainty.
     """
     if not times_events:
         return []
@@ -36,16 +67,18 @@ def km_curve(times_events):
         c = buckets[t]["c"]
         if d > 0 and at_risk > 0:
             survival *= 1 - d / at_risk
-            # Skip Greenwood update when n == d to avoid division by zero
             if at_risk != d:
                 greenwood += d / (at_risk * (at_risk - d))
-            se = survival * math.sqrt(greenwood)
+                ci_lower, ci_upper = _loglog_ci(survival, greenwood)
+            else:
+                # Everyone still at risk had the event: S = 0, variance undefined.
+                ci_lower, ci_upper = 0.0, result[-1]["ci_upper"]
             result.append({
                 "time":     t,
                 "survival": round(survival, 4),
                 "at_risk":  at_risk,  # at_risk before events, per KM convention
-                "ci_lower": round(max(0.0, survival - 1.96 * se), 4),
-                "ci_upper": round(min(1.0, survival + 1.96 * se), 4),
+                "ci_lower": round(max(0.0, ci_lower), 4),
+                "ci_upper": round(min(1.0, ci_upper), 4),
             })
         # Retain the observed follow-up horizon even when the final observation
         # is censored. With no events, the curve is a flat line through follow-up,
@@ -64,42 +97,131 @@ def km_median(curve):
     return None
 
 
+def km_median_ci(curve):
+    """
+    95% CI for the median (Brookmeyer-Crowley): the times at which the lower
+    and upper confidence bands of S(t) first reach 0.5. Either limit is None
+    when its band never reaches 0.5 within follow-up (not estimable).
+    """
+    lower = next((pt["time"] for pt in curve if pt["ci_lower"] <= 0.5), None)
+    upper = next((pt["time"] for pt in curve if pt["ci_upper"] <= 0.5), None)
+    return lower, upper
+
+
+def at_risk_monthly(times_events):
+    """
+    Number still at risk at each whole month m = 0..floor(max follow-up):
+    subjects whose (display-rounded) time is >= m. Index = month. Feeds the
+    number-at-risk table; past the end of the list nobody is at risk.
+    """
+    if not times_events:
+        return []
+    times = sorted(round(t, 1) for t, _ in times_events)
+    n = len(times)
+    return [n - bisect.bisect_left(times, m) for m in range(int(times[-1]) + 1)]
+
+
 def km_result(times_events):
     curve = km_curve(times_events)
+    n = len(times_events)
+    events = sum(1 for _, event in times_events if event)
+    median_ci_lower, median_ci_upper = km_median_ci(curve)
+    threshold = min_events()
     return {
         "curve": curve,
-        "n": len(times_events),
-        "events": sum(1 for _, event in times_events if event),
+        "n": n,
+        "events": events,
         "median": km_median(curve),
+        "median_ci_lower": median_ci_lower,
+        "median_ci_upper": median_ci_upper,
+        "at_risk_monthly": at_risk_monthly(times_events),
+        # Too few events to support conclusions — the UI must flag the curve.
+        "low_events": n > 0 and events < threshold,
+        "min_events": threshold,
     }
+
+
+def _risk_tables(groups):
+    """
+    Yield (n_k, d_k) for each distinct event time across `groups`, where
+    n_k[i] is group i's number at risk just before that time and d_k[i] its
+    events at that time. Times are bucketed at display precision (0.1 month),
+    matching km_curve.
+    """
+    times  = [sorted(round(t, 1) for t, _ in te) for te in groups]
+    deaths = [Counter(round(t, 1) for t, ev in te if ev) for te in groups]
+    for t in sorted(set().union(*deaths)):
+        yield (
+            [len(ts) - bisect.bisect_left(ts, t) for ts in times],
+            [d.get(t, 0) for d in deaths],
+        )
+
+
+# |log HR| beyond this (HR > 1000x in either direction) means the likelihood is
+# monotone or the data cannot support a finite estimate — report "not estimable".
+_MAX_ABS_LOG_HR = math.log(1000)
+
+
+def _cox_binary(tables):
+    """
+    Maximum partial-likelihood estimate of the log hazard ratio for a single
+    binary covariate (Cox model, Breslow handling of ties), by Newton-Raphson.
+    tables: [(n1, n2, d1, d2)] per distinct event time — at risk and events in
+    the comparison (1) and reference (2) groups.
+    Returns (log_hr, se) or None when no finite estimate exists: one group has
+    no events (monotone likelihood), the groups never overlap in follow-up, or
+    the iteration does not converge.
+    """
+    beta = 0.0
+    for _ in range(50):
+        w = math.exp(beta)
+        score = 0.0
+        info  = 0.0
+        for n1, n2, d1, d2 in tables:
+            p1 = n1 * w / (n1 * w + n2)   # comparison group's share of the hazard
+            d  = d1 + d2
+            score += d1 - d * p1
+            info  += d * p1 * (1 - p1)
+        if info <= 0:
+            return None
+        # Damped Newton step: the log partial likelihood is concave, but an
+        # undamped first step can overshoot wildly when the arms are unequal.
+        step = max(-1.0, min(1.0, score / info))
+        beta += step
+        if abs(beta) > _MAX_ABS_LOG_HR:
+            return None
+        if abs(step) < 1e-9:
+            return beta, 1.0 / math.sqrt(info)
+    return None
 
 
 def log_rank_hr(te1, te2):
     """
-    Peto HR and 95% CI for te1 (comparison) vs te2 (reference).
+    Hazard ratio with 95% CI and log-rank p for te1 (comparison) vs te2 (reference).
+
+    The HR is the univariate Cox estimate (Breslow ties) with a Wald interval;
+    the p-value is the log-rank (score) test. The Cox estimate is used rather
+    than the Peto one-step approximation exp((O-E)/V) because the latter is
+    badly biased — and can overflow — when the arms are very unequal in size,
+    which is the normal case for a narrow cohort against a whole population.
+
     HR < 1 means te1 has better survival than te2.
-    Returns (hr, ci_low, ci_high, p_value) rounded, or None if not computable.
+    Returns (hr, ci_low, ci_high, p_value) rounded, or None if not estimable.
     """
     if not te1 or not te2:
-        return None
-
-    event_times = sorted({round(dur, 1) for te in (te1, te2) for dur, ev in te if ev})
-    if not event_times:
         return None
 
     O1 = 0.0
     E1 = 0.0
     V  = 0.0
+    tables = []
 
-    for t in event_times:
-        n1 = sum(1 for dur, _ in te1 if round(dur, 1) >= t)
-        n2 = sum(1 for dur, _ in te2 if round(dur, 1) >= t)
-        d1 = sum(1 for dur, ev in te1 if round(dur, 1) == t and ev)
-        d2 = sum(1 for dur, ev in te2 if round(dur, 1) == t and ev)
+    for (n1, n2), (d1, d2) in _risk_tables([te1, te2]):
         n  = n1 + n2
         d  = d1 + d2
         if n <= 1 or d == 0:
             continue
+        tables.append((n1, n2, d1, d2))
         O1 += d1
         E1 += n1 * d / n
         if d < n:
@@ -108,16 +230,18 @@ def log_rank_hr(te1, te2):
     if V <= 0 or E1 <= 0:
         return None
 
-    log_hr = (O1 - E1) / V
-    hr     = math.exp(log_hr)
-    se     = 1.0 / math.sqrt(V)
-    chi2   = (O1 - E1) ** 2 / V
-    p      = float(stats.chi2.sf(chi2, df=1))
+    cox = _cox_binary(tables)
+    if cox is None:
+        return None
+    log_hr, se = cox
+
+    chi2 = (O1 - E1) ** 2 / V
+    p    = float(stats.chi2.sf(chi2, df=1))
 
     return (
-        round(hr,       2),
-        round(math.exp(log_hr - 1.96 * se), 2),
-        round(math.exp(log_hr + 1.96 * se), 2),
+        round(math.exp(log_hr), 2),
+        round(math.exp(log_hr - _Z95 * se), 2),
+        round(math.exp(log_hr + _Z95 * se), 2),
         round(p, 4),
     )
 
@@ -135,24 +259,15 @@ def log_rank_p(groups_te):
     if K < 2:
         return None
 
-    # Collect all event times (only actual events, de-duplicated)
-    event_times = sorted({round(dur, 1) for te in groups for dur, ev in te if ev})
-    if not event_times:
-        return None
-
     O = np.zeros(K)
     E = np.zeros(K)
     V = np.zeros((K, K))
+    any_events = False
 
-    for t in event_times:
-        n_k = np.array([
-            sum(1 for dur, _ in te if round(dur, 1) >= t)
-            for te in groups
-        ], dtype=float)
-        d_k = np.array([
-            sum(1 for dur, ev in te if round(dur, 1) == t and ev)
-            for te in groups
-        ], dtype=float)
+    for n_list, d_list in _risk_tables(groups):
+        any_events = True
+        n_k = np.array(n_list, dtype=float)
+        d_k = np.array(d_list, dtype=float)
 
         n = n_k.sum()
         d = d_k.sum()
@@ -171,6 +286,9 @@ def log_rank_p(groups_te):
                 else:
                     V[k, l] += -n_k[k] * n_k[l] * factor
 
+    if not any_events:
+        return None
+
     Z = (O - E)[: K - 1]
     V_red = V[: K - 1, : K - 1]
 
@@ -181,3 +299,56 @@ def log_rank_p(groups_te):
         return round(float(stats.chi2.sf(stat, df=K - 1)), 4)
     except (np.linalg.LinAlgError, ValueError):
         return None
+
+
+def km_comparison(te_comp, te_ref):
+    """
+    Two-group comparison for display next to a KM chart: Cox hazard ratio
+    with 95% CI and log-rank p-value for te_comp vs te_ref (the reference).
+    Returns None when not estimable. `low_events` flags a comparison in which
+    either arm has fewer events than the configured threshold.
+    """
+    result = log_rank_hr(te_comp, te_ref)
+    if result is None:
+        return None
+    hr, ci_low, ci_high, p = result
+    events_comp = sum(1 for _, ev in te_comp if ev)
+    events_ref  = sum(1 for _, ev in te_ref if ev)
+    threshold = min_events()
+    return {
+        "hr":                hr,
+        "ci_low":            ci_low,
+        "ci_high":           ci_high,
+        "p_value":           p,
+        "n_comparison":      len(te_comp),
+        "events_comparison": events_comp,
+        "n_reference":       len(te_ref),
+        "events_reference":  events_ref,
+        "low_events":        min(events_comp, events_ref) < threshold,
+        "min_events":        threshold,
+    }
+
+
+def pairwise_hr(labelled_te, reference=None):
+    """
+    Hazard ratio of every group against one reference group.
+    labelled_te: [(label, [(duration_months, event)])].
+    reference: label of the reference group; defaults to the first group.
+    Returns [{comparison, reference, hr, ci_low, ci_high, p_value, ...}],
+    skipping pairs that are not computable.
+    """
+    groups = [(label, te) for label, te in labelled_te if te]
+    if len(groups) < 2:
+        return []
+    # Track the reference by position: labels are display strings and two
+    # distinct groups can share one.
+    ref_idx = next((i for i, (label, _) in enumerate(groups) if label == reference), 0)
+    ref_label, ref_te = groups[ref_idx]
+    rows = []
+    for i, (label, te) in enumerate(groups):
+        if i == ref_idx:
+            continue
+        cmp = km_comparison(te, ref_te)
+        if cmp:
+            rows.append({"comparison": label, "reference": ref_label, **cmp})
+    return rows

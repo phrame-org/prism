@@ -7,15 +7,17 @@ interface Props {
   landmarks?: number[]
 }
 
+type Point = SubgroupSurvivalLine['curve'][number]
+
 function survivalAt(
   curve: SubgroupSurvivalLine['curve'],
   t: number
-): number | null {
+): Pick<Point, 'survival' | 'ci_lower' | 'ci_upper'> | null {
   if (!curve.length) return null
   const maxTime = curve[curve.length - 1].time
   if (maxTime < t) return null  // insufficient follow-up
   const last = [...curve].reverse().find((p) => p.time <= t)
-  return last ? last.survival : 1.0
+  return last ?? { survival: 1.0 }
 }
 
 export default function LandmarkTable({ lines, landmarks = [6, 12, 24, 36] }: Props) {
@@ -53,17 +55,29 @@ export default function LandmarkTable({ lines, landmarks = [6, 12, 24, 36] }: Pr
                 const s = survivalAt(line.curve, t)
                 return (
                   <td key={t} className="text-right py-1.5 px-2 text-gray-700">
-                    {s != null ? `${(s * 100).toFixed(1)}%` : '—'}
+                    {s != null ? <span>{`${(s.survival * 100).toFixed(1)}%`}</span> : '—'}
+                    {/* Before the first event the interval is degenerate (100–100) — show nothing rather than false certainty */}
+                    {s?.ci_lower != null && s?.ci_upper != null && s.survival < 1 && (
+                      <span className="block text-[10px] text-gray-400">
+                        {(s.ci_lower * 100).toFixed(0)}–{(s.ci_upper * 100).toFixed(0)}
+                      </span>
+                    )}
                   </td>
                 )
               })}
               <td className="text-right py-1.5 pl-2 text-gray-700">
-                {line.median != null ? `${line.median.toFixed(1)} mo` : 'NR'}
+                <span>{line.median != null ? `${line.median.toFixed(1)} mo` : 'NR'}</span>
+                {(line.median_ci_lower != null || line.median_ci_upper != null) && (
+                  <span className="block text-[10px] text-gray-400">
+                    {line.median_ci_lower?.toFixed(1) ?? 'NE'}–{line.median_ci_upper?.toFixed(1) ?? 'NE'}
+                  </span>
+                )}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      <p className="text-[10px] text-gray-400 mt-1">Smaller figures = 95% CI. NR = not reached, NE = not estimable, — = insufficient follow-up.</p>
     </div>
   )
 }

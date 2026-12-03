@@ -123,6 +123,7 @@ export default function ResponseRates({ data, title }: Props) {
                 <th className="text-left py-2 px-3 font-semibold text-gray-600">Therapy</th>
                 <th className="text-right py-2 px-3 font-semibold text-gray-600">n</th>
                 <th className="text-right py-2 px-3 font-semibold text-gray-600">ORR%</th>
+                <th className="text-right py-2 px-3 font-semibold text-gray-600">95% CI</th>
               </tr>
             </thead>
             <tbody>
@@ -131,15 +132,31 @@ export default function ResponseRates({ data, title }: Props) {
                   key={i}
                   className={`border-b border-gray-100 ${i % 2 === 0 ? '' : 'bg-gray-50'}`}
                 >
-                  <td className="py-2 px-3 text-gray-800">{shortName(row.therapy)}</td>
+                  <td className="py-2 px-3 text-gray-800">
+                    {shortName(row.therapy)}
+                    {row.orr?.low_n && (
+                      <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                        small n
+                      </span>
+                    )}
+                  </td>
                   <td className="py-2 px-3 text-right text-gray-700">{row.total}</td>
                   <td className="py-2 px-3 text-right font-medium text-teal-700">
                     {row.orr_pct.toFixed(1)}%
+                  </td>
+                  <td className="py-2 px-3 text-right text-gray-600 tabular-nums">
+                    {row.orr?.ci_low != null && row.orr?.ci_high != null
+                      ? `${row.orr.ci_low.toFixed(1)}–${row.orr.ci_high.toFixed(1)}`
+                      : '—'}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <p className="text-xs text-gray-400 mt-2">
+            ORR = CR + VGPR + PR as a share of all patients on the regimen. 95% CI by the Wilson
+            score method. Regimens marked “small n” have too few patients for a reliable rate.
+          </p>
         </div>
       )}
     </div>
