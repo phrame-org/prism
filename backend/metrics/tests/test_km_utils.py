@@ -269,6 +269,41 @@ def test_log_rank_matches_published_reference_value():
     assert log_rank_p([_SIX_MP, _PLACEBO]) == p
 
 
+def test_hazard_ratio_matches_published_cox_estimate():
+    """Placebo vs 6-MP, Cox with Breslow ties: coef 1.509, HR 4.52 (2.03-10.09)."""
+    hr, ci_low, ci_high, _ = log_rank_hr(_PLACEBO, _SIX_MP)
+    assert (hr, ci_low, ci_high) == (4.52, 2.03, 10.09)
+    hr, ci_low, ci_high, _ = log_rank_hr(_SIX_MP, _PLACEBO)
+    assert (hr, ci_low, ci_high) == (0.22, 0.10, 0.49)
+
+
+def test_hazard_ratio_is_stable_for_very_unequal_arms():
+    """A 4-patient arm against 3000: finite, sane, and wide."""
+    import random
+    rng = random.Random(1)
+    rest = [(rng.uniform(1, 120), rng.random() < 0.4) for _ in range(3000)]
+    hr, ci_low, ci_high, _ = log_rank_hr([(30.0, True), (50.0, False), (70.0, True), (90.0, False)], rest)
+    assert 0.5 < hr < 5
+    assert ci_low < 1 < ci_high
+    assert ci_high / ci_low > 5
+
+
+def test_hazard_ratio_not_estimable_instead_of_overflowing():
+    import random
+    rng = random.Random(1)
+    rest = [(rng.uniform(1, 120), rng.random() < 0.4) for _ in range(3000)]
+    # Every cohort event precedes everything in the reference arm: no finite MLE
+    assert log_rank_hr([(0.1, True)], rest) is None
+    assert log_rank_hr([(0.1, True), (0.2, True), (0.3, True)], rest) is None
+    assert km_comparison([(0.1, True)], rest) is None
+
+
+def test_hazard_ratio_not_estimable_when_an_arm_has_no_events():
+    censored = [(float(t), False) for t in range(5, 25)]
+    assert log_rank_hr(censored, _PLACEBO) is None
+    assert log_rank_hr(_PLACEBO, censored) is None
+
+
 def test_km_comparison_reports_counts_and_thin_flag():
     cmp = km_comparison(_SIX_MP, _PLACEBO)
     assert cmp["n_comparison"] == 21 and cmp["events_comparison"] == 9
@@ -307,6 +342,12 @@ def test_pairwise_hr_honours_named_reference():
 def test_pairwise_hr_falls_back_when_reference_group_has_no_data():
     rows = pairwise_hr([("A", _PLACEBO), ("B", _SIX_MP), ("Ref", [])], reference="Ref")
     assert [(r["comparison"], r["reference"]) for r in rows] == [("B", "A")]
+
+
+def test_pairwise_hr_keeps_groups_that_share_the_reference_label():
+    """Labels are display strings; two distinct groups can collide on one."""
+    rows = pairwise_hr([("BR → R", _PLACEBO), ("BR → R", _SIX_MP), ("X", _PLACEBO[:10])])
+    assert [r["comparison"] for r in rows] == ["BR → R", "X"]
 
 
 def test_pairwise_hr_needs_two_groups():

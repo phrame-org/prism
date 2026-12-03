@@ -62,8 +62,8 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ label, stat }) => (
-              <tr key={label} className="border-b border-gray-100">
+            {rows.map(({ label, stat }, i) => (
+              <tr key={`${label}-${i}`} className="border-b border-gray-100">
                 <td className="py-1.5 pr-4 text-gray-700">
                   {label}
                   {stat?.low_events && (
@@ -86,7 +86,7 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
                   </>
                 ) : (
                   <td colSpan={3} className="text-right py-1.5 pl-2 text-gray-400">
-                    not estimable (no events to compare)
+                    not estimable — too few events in one group for a finite estimate
                   </td>
                 )}
               </tr>
@@ -96,7 +96,7 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
       </div>
       <p className="text-xs text-gray-400 mt-1.5">
         Exploratory, unadjusted comparison — not corrected for multiple testing or confounding.
-        HR by the Peto log-rank method; HR &gt; 1 means higher hazard than the reference.
+        HR from an unadjusted Cox model with a Wald interval; HR &gt; 1 means higher hazard than the reference.
         {anyThin && minEvents != null && (
           <> Rows marked “few events” have an arm with fewer than {minEvents} events and are unreliable.</>
         )}

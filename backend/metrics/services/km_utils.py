@@ -157,11 +157,56 @@ def _risk_tables(groups):
         )
 
 
+# |log HR| beyond this (HR > 1000x in either direction) means the likelihood is
+# monotone or the data cannot support a finite estimate — report "not estimable".
+_MAX_ABS_LOG_HR = math.log(1000)
+
+
+def _cox_binary(tables):
+    """
+    Maximum partial-likelihood estimate of the log hazard ratio for a single
+    binary covariate (Cox model, Breslow handling of ties), by Newton-Raphson.
+    tables: [(n1, n2, d1, d2)] per distinct event time — at risk and events in
+    the comparison (1) and reference (2) groups.
+    Returns (log_hr, se) or None when no finite estimate exists: one group has
+    no events (monotone likelihood), the groups never overlap in follow-up, or
+    the iteration does not converge.
+    """
+    beta = 0.0
+    for _ in range(50):
+        w = math.exp(beta)
+        score = 0.0
+        info  = 0.0
+        for n1, n2, d1, d2 in tables:
+            p1 = n1 * w / (n1 * w + n2)   # comparison group's share of the hazard
+            d  = d1 + d2
+            score += d1 - d * p1
+            info  += d * p1 * (1 - p1)
+        if info <= 0:
+            return None
+        # Damped Newton step: the log partial likelihood is concave, but an
+        # undamped first step can overshoot wildly when the arms are unequal.
+        step = max(-1.0, min(1.0, score / info))
+        beta += step
+        if abs(beta) > _MAX_ABS_LOG_HR:
+            return None
+        if abs(step) < 1e-9:
+            return beta, 1.0 / math.sqrt(info)
+    return None
+
+
 def log_rank_hr(te1, te2):
     """
-    Peto HR and 95% CI for te1 (comparison) vs te2 (reference).
+    Hazard ratio with 95% CI and log-rank p for te1 (comparison) vs te2 (reference).
+
+    The HR is the univariate Cox estimate (Breslow ties) with a Wald interval;
+    the p-value is the log-rank (score) test. The Cox estimate is used rather
+    than the Peto one-step approximation exp((O-E)/V) because the latter is
+    badly biased — and can overflow — when the arms are very unequal in size,
+    which is the normal case for a narrow cohort against a whole population.
+
     HR < 1 means te1 has better survival than te2.
-    Returns (hr, ci_low, ci_high, p_value) rounded, or None if not computable.
+    Returns (hr, ci_low, ci_high, p_value) rounded, or None if not estimable.
     """
     if not te1 or not te2:
         return None
@@ -169,12 +214,14 @@ def log_rank_hr(te1, te2):
     O1 = 0.0
     E1 = 0.0
     V  = 0.0
+    tables = []
 
     for (n1, n2), (d1, d2) in _risk_tables([te1, te2]):
         n  = n1 + n2
         d  = d1 + d2
         if n <= 1 or d == 0:
             continue
+        tables.append((n1, n2, d1, d2))
         O1 += d1
         E1 += n1 * d / n
         if d < n:
@@ -183,14 +230,16 @@ def log_rank_hr(te1, te2):
     if V <= 0 or E1 <= 0:
         return None
 
-    log_hr = (O1 - E1) / V
-    hr     = math.exp(log_hr)
-    se     = 1.0 / math.sqrt(V)
-    chi2   = (O1 - E1) ** 2 / V
-    p      = float(stats.chi2.sf(chi2, df=1))
+    cox = _cox_binary(tables)
+    if cox is None:
+        return None
+    log_hr, se = cox
+
+    chi2 = (O1 - E1) ** 2 / V
+    p    = float(stats.chi2.sf(chi2, df=1))
 
     return (
-        round(hr,       2),
+        round(math.exp(log_hr), 2),
         round(math.exp(log_hr - _Z95 * se), 2),
         round(math.exp(log_hr + _Z95 * se), 2),
         round(p, 4),
@@ -254,9 +303,9 @@ def log_rank_p(groups_te):
 
 def km_comparison(te_comp, te_ref):
     """
-    Two-group comparison for display next to a KM chart: Peto hazard ratio
+    Two-group comparison for display next to a KM chart: Cox hazard ratio
     with 95% CI and log-rank p-value for te_comp vs te_ref (the reference).
-    Returns None when not computable. `low_events` flags a comparison in which
+    Returns None when not estimable. `low_events` flags a comparison in which
     either arm has fewer events than the configured threshold.
     """
     result = log_rank_hr(te_comp, te_ref)
@@ -291,12 +340,13 @@ def pairwise_hr(labelled_te, reference=None):
     groups = [(label, te) for label, te in labelled_te if te]
     if len(groups) < 2:
         return []
-    ref_label, ref_te = next(
-        ((label, te) for label, te in groups if label == reference), groups[0]
-    )
+    # Track the reference by position: labels are display strings and two
+    # distinct groups can share one.
+    ref_idx = next((i for i, (label, _) in enumerate(groups) if label == reference), 0)
+    ref_label, ref_te = groups[ref_idx]
     rows = []
-    for label, te in groups:
-        if label == ref_label:
+    for i, (label, te) in enumerate(groups):
+        if i == ref_idx:
             continue
         cmp = km_comparison(te, ref_te)
         if cmp:

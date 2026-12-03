@@ -314,7 +314,7 @@ export interface SurvivalLine {
   min_events?: number
 }
 
-/** Two-group comparison: Peto hazard ratio with 95% CI and log-rank p. */
+/** Two-group comparison: unadjusted Cox hazard ratio with 95% CI and log-rank p. */
 export interface HazardRatio {
   hr: number
   ci_low: number

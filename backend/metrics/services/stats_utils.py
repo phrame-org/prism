@@ -1,6 +1,7 @@
 import math
 
-_Z95 = 1.96
+from metrics.services.km_utils import _Z95
+
 _DEFAULT_MIN_N = 10
 
 

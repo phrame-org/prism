@@ -124,7 +124,8 @@ describe('every KM view goes through the shared chart', () => {
   it('TTNT: bands and events — it previously drew neither', () => {
     const { container } = render(<TTNT data={{ line_1_to_2: solid, line_2_to_3: thin }} />)
     expect(container.querySelectorAll('.recharts-area-area')).toHaveLength(2)
-    expect(screen.getByText(/1L → 2L/)).toBeInTheDocument()
+    expect(screen.getAllByText('1L → 2L').length).toBeGreaterThan(0)
+    expect(screen.getByText(/n=120 · 40 events/)).toBeInTheDocument()
     expect(screen.getByRole('note')).toHaveTextContent('2L → 3L (2 events in 7 patients)')
   })
 
@@ -158,7 +159,8 @@ describe('comparisons: hazard ratio and log-rank p', () => {
       />
     )
     expect(screen.getByText('This cohort vs. rest of Mantle Cell Lymphoma population')).toBeInTheDocument()
-    const rows = screen.getAllByRole('row')
+    // The number-at-risk table has rows too — scope to the comparison table
+    const rows = within(screen.getByRole('table', { name: '' })).getAllByRole('row')
     const os = rows.find((r) => within(r).queryByText('OS'))!
     expect(os).toHaveTextContent('25/60 · 15/60')
     expect(os).toHaveTextContent('1.84 (1.12–3.02)')

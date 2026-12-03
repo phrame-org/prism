@@ -110,7 +110,7 @@ def _dying_rows(first, second, death_years):
 def test_pathways_carry_log_rank_and_hr_against_the_most_common_pathway():
     rows = (
         _dying_rows("BR", "R2", [2030 + i for i in range(12)])      # most common, late deaths
-        + _dying_rows("BR", "BR", [2021] * 5 + [2022] * 5)           # early deaths
+        + _dying_rows("BR", "BR", [2021] * 4 + [2023] * 3 + [2031] * 3)  # mostly early, overlapping
     )
     result = compute(_FakeQS(rows))
 

@@ -71,7 +71,7 @@ export default function LandmarkResponse({ data }: Props) {
             formatter={((v: unknown) => [`${Number(v).toFixed(1)}%`, 'Complete response']) as any}
           />
           <Bar dataKey="pct" fill="#0d9488" radius={[3, 3, 0, 0]}>
-            {/* With whiskers the value moves inside the bar so the two don't collide */}
+            {/* With whiskers the on-bar value label is dropped — it would collide; the values are listed below the chart */}
             {hasCI
               ? <ErrorBar dataKey="ci" width={6} strokeWidth={1.5} stroke="#374151" />
               : <LabelList dataKey="label" position="top" style={{ fontSize: 11, fill: '#374151' }} />}

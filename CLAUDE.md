@@ -217,7 +217,7 @@ standard_risk = tested.exclude(HIGH_RISK_CYTO)
 **Every estimate carries its uncertainty**: a chart must never show a bare point estimate that a reader could over-interpret.
 
 - KM curves: build results with `km_result` (95% log-log Greenwood band, Brookmeyer-Crowley median CI, monthly at-risk counts, `low_events` flag) and render with `KMGroupChart`. Never hide a thin curve — flag it.
-- Group comparisons: use `km_comparison` / `pairwise_hr` (Peto HR with 95% CI + log-rank p). These are unadjusted and exploratory; the UI says so via `HazardRatioTable`.
+- Group comparisons: use `km_comparison` / `pairwise_hr` (unadjusted Cox HR with 95% CI + log-rank p; `None` when no finite estimate exists). These are unadjusted and exploratory; the UI says so via `HazardRatioTable`.
 - Rates (ORR, CR rates, any outcome proportion): build with `stats_utils.rate` (Wilson 95% CI + `low_n` flag) and display the interval.
 - Thresholds are settings, not literals: `KM_MIN_EVENTS` (default 10) and `RATE_MIN_N` (default 10).
 

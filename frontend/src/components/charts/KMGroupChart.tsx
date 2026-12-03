@@ -116,7 +116,7 @@ export default function KMGroupChart({
         <ThinDataWarning>
           <span className="font-semibold">Too few events for firm conclusions.</span>{' '}
           {thin.map((l) => `${l.label} (${l.events ?? 0} ${l.events === 1 ? 'event' : 'events'} in ${l.n} patients)`).join(', ')}
-          {thin.length === 1 ? ' has' : ' have'} fewer than {thin[0].min_events ?? 10} events.
+          {thin.length === 1 ? ' has' : ' have'} {thin[0].min_events != null ? `fewer than ${thin[0].min_events} events` : 'too few events'}.
           Read {thin.length === 1 ? 'this curve' : 'these curves'} with the confidence band;
           medians and comparisons are unreliable.
         </ThinDataWarning>
@@ -201,35 +201,51 @@ export default function KMGroupChart({
       </ResponsiveContainer>
 
       {showAtRisk && (
-        <div className="mt-1" role="table" aria-label="Number at risk">
-          <div className="text-[11px] font-medium text-gray-500" style={{ paddingLeft: PLOT_LEFT }}>
+        <div className="mt-1">
+          <div className="text-[11px] font-medium text-gray-500" style={{ paddingLeft: PLOT_LEFT }} aria-hidden="true">
             Number at risk
           </div>
-          {validLines.map((line, i) => (
-            <div
-              key={`${line.label}-${i}`}
-              role="row"
-              aria-label={line.label}
-              title={line.label}
-              className="relative h-4"
-              style={{ marginLeft: PLOT_LEFT, marginRight: PLOT_RIGHT }}
-            >
-              <span
-                className="absolute top-1.5 inline-block w-2 h-2 rounded-full"
-                style={{ backgroundColor: line.color, left: -PLOT_LEFT + 8 }}
-              />
-              {ticks.map((t) => (
-                <span
-                  key={t}
-                  role="cell"
-                  className="absolute -translate-x-1/2 text-[11px] tabular-nums"
-                  style={{ left: `${(t / xMax) * 100}%`, color: line.color }}
-                >
-                  {atRiskAt(line.at_risk_monthly, t)}
-                </span>
-              ))}
+          <div role="table" aria-label="Number at risk">
+            <div role="row" className="sr-only">
+              <span role="columnheader">Group</span>
+              {ticks.map((t) => <span key={t} role="columnheader">{t} months</span>)}
             </div>
-          ))}
+            {validLines.map((line, i) => (
+              <div
+                key={`${line.label}-${i}`}
+                role="row"
+                aria-label={line.label}
+                className="relative h-4"
+                style={{ marginLeft: PLOT_LEFT, marginRight: PLOT_RIGHT }}
+              >
+                {/* Row header in the y-axis gutter: colour swatch plus the (truncated) label,
+                    so rows are not identified by colour alone */}
+                <span
+                  role="rowheader"
+                  title={line.label}
+                  className="absolute top-0 flex items-center gap-1 text-[10px] text-gray-600"
+                  style={{ left: -PLOT_LEFT, width: PLOT_LEFT - 10 }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-2 h-2 rounded-full flex-shrink-0"
+                    style={{ backgroundColor: line.color }}
+                  />
+                  <span className="truncate">{line.label}</span>
+                </span>
+                {ticks.map((t) => (
+                  <span
+                    key={t}
+                    role="cell"
+                    className="absolute -translate-x-1/2 text-[11px] tabular-nums text-gray-700"
+                    style={{ left: `${(t / xMax) * 100}%` }}
+                  >
+                    {atRiskAt(line.at_risk_monthly, t)}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

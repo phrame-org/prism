@@ -252,9 +252,9 @@ def test_pod24_hazard_ratio_is_against_the_no_pod24_group():
               first_line_end_date=_months_after(start, 10),
               first_line_outcome="Progressive Disease",
               death_date=_months_after(start, 30 + i)) for i in range(12)]
-        # No POD24: died 90-112 mo
+        # No POD24: died 34-78 mo (overlaps the POD24 arm after the landmark)
         + [_row(first_line_start_date=start,
-                death_date=_months_after(start, 90 + 2 * i)) for i in range(12)]
+                death_date=_months_after(start, 34 + 4 * i)) for i in range(12)]
     )
     result = compute(_FakeQS(rows))
     assert len(result["os_hr"]) == 1

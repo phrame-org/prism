@@ -262,14 +262,15 @@ def _dying_stage_qs(stage_deaths):
 def test_stage_hazard_ratios_are_against_the_first_stage():
     qs = _dying_stage_qs({
         "ISS Stage I":   [D(2024 + i // 4, 1 + i % 12, 1) for i in range(12)],
-        "ISS Stage III": [D(2016, 1 + i % 12, 1) for i in range(12)],
+        "ISS Stage III": [D(2016 + i, 6, 1) for i in range(12)],     # 2016-2027, overlapping
     })
     by_stage = compute(qs)["by_stage"]
 
     assert len(by_stage["os_hr"]) == 1
     hr = by_stage["os_hr"][0]
     assert (hr["comparison"], hr["reference"]) == ("ISS Stage III", "ISS Stage I")
-    assert hr["hr"] > 1 and hr["ci_low"] > 1
+    assert hr["hr"] > 1
+    assert hr["ci_low"] < hr["hr"] < hr["ci_high"]
     assert hr["p_value"] == by_stage["os_p"]
     assert by_stage["pfs_hr"][0]["reference"] == "ISS Stage I"
 

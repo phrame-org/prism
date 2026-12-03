@@ -72,16 +72,20 @@ def _population_scope(request, base):
 
 def _survival_vs_rest(request, base, qs, count):
     """
-    Log-rank / hazard ratio of the cohort against the rest of its population.
-    Returns None when the cohort is the whole population (nothing to compare).
+    Log-rank / hazard ratio of the cohort against the rest of its disease
+    population. Returns None when there is nothing meaningful to compare with:
+    no disease is selected (the remainder would pool unrelated diseases), or
+    the cohort is the whole population.
     """
+    disease = (request.query_params.get("disease") or "").strip()
+    if not disease:
+        return None
     scope = _population_scope(request, base)
     if scope.count() <= count:
         return None
     rest = scope.exclude(pk__in=qs.values("pk"))
-    disease = (request.query_params.get("disease") or "").strip()
     return {
-        "reference_label": f"Rest of {disease} population" if disease else "All other patients",
+        "reference_label": f"Rest of {disease} population",
         **cohort_comparison.compute(qs, rest),
     }
 

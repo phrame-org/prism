@@ -48,9 +48,15 @@ def _dying(months):
     return [_patient(death_month=m) for m in months]
 
 
+# Overlapping follow-up, cohort dying earlier. (Arms that never overlap have no
+# finite hazard ratio — that case is tested separately.)
+_EARLY = range(2, 26, 2)      # 12 deaths, months 2-24
+_LATE = range(12, 72, 4)      # 15 deaths, months 12-68
+
+
 def test_cohort_with_earlier_deaths_has_hr_above_one():
-    cohort = _FakeQS(_dying(range(2, 14)))            # 12 deaths, months 2-13
-    rest = _FakeQS(_dying(range(30, 60, 2)))          # 15 deaths, months 30-58
+    cohort = _FakeQS(_dying(_EARLY))
+    rest = _FakeQS(_dying(_LATE))
     result = cohort_comparison.compute(cohort, rest)
 
     os = result["os"]
@@ -63,9 +69,7 @@ def test_cohort_with_earlier_deaths_has_hr_above_one():
 
 
 def test_all_three_endpoints_are_reported():
-    result = cohort_comparison.compute(
-        _FakeQS(_dying(range(2, 14))), _FakeQS(_dying(range(30, 60, 2)))
-    )
+    result = cohort_comparison.compute(_FakeQS(_dying(_EARLY)), _FakeQS(_dying(_LATE)))
     assert set(result) == {"os", "pfs", "efs"}
     assert result["pfs"]["hr"] > 1                    # death is a PFS event too
     # EFS censors at 1L end; with no 1L end date and a death, the event counts
@@ -96,8 +100,16 @@ def test_each_arm_is_fetched_once():
             type(self).calls += 1
             return super().values(*fields)
 
-    cohort_comparison.compute(_Counting(_dying(range(2, 14))), _Counting(_dying(range(30, 60, 2))))
+    cohort_comparison.compute(_Counting(_dying(_EARLY)), _Counting(_dying(_LATE)))
     assert _Counting.calls == 2
+
+
+def test_tiny_early_event_cohort_against_a_large_population_does_not_blow_up():
+    """Regression: a one-step (Peto) HR overflowed here and took down the endpoint."""
+    rest = _FakeQS(_dying(range(12, 120)) * 10)        # 1080 patients
+    for cohort_months in ([1], [1, 1, 2]):
+        result = cohort_comparison.compute(_FakeQS(_dying(cohort_months)), rest)
+        assert result["os"] is None                    # no finite estimate — say so
 
 
 def test_empty_arm_is_not_computable():
@@ -137,6 +149,9 @@ def _run_metrics(query, cohort_count, scope_count):
     seen_params = []
 
     def fake_filters(request, **kwargs):
+        # Every queryset — the comparator scope included — must be built from
+        # the org-scoped base, never from the unscoped default.
+        assert kwargs.get("qs") is fake_base
         seen_params.append(dict(request.query_params.lists()))
         return cohort_qs if len(seen_params) == 1 else scope_qs
 
@@ -193,6 +208,10 @@ def test_view_omits_comparison_when_cohort_is_the_whole_population():
     comparison.assert_not_called()
 
 
-def test_view_labels_comparator_without_a_disease_filter():
-    resp, *_ = _run_metrics("stage=I", cohort_count=12, scope_count=400)
-    assert resp.data["survival_vs_rest"]["reference_label"] == "All other patients"
+def test_view_omits_comparison_without_a_disease_filter():
+    """Without a disease the remainder pools unrelated diseases — not a comparator."""
+    resp, comparison, seen, *_ = _run_metrics("stage=I", cohort_count=12, scope_count=400)
+    assert resp.status_code == 200
+    assert "survival_vs_rest" not in resp.data
+    comparison.assert_not_called()
+    assert len(seen) == 1          # no comparator scope was even built
