@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import type { ReactNode } from 'react'
 import {
-  LineChart,
+  ComposedChart,
+  Area,
   Line,
   XAxis,
   YAxis,
@@ -9,8 +10,9 @@ import {
   ResponsiveContainer,
   ReferenceLine,
 } from 'recharts'
-import { mergeKMCurves } from '../../utils/kmChartUtils'
+import { atRiskAt, formatMedian, kmTicks, mergeKMCurves } from '../../utils/kmChartUtils'
 import type { SubgroupSurvivalLine } from '../../types'
+import { ThinDataWarning } from './kmStats'
 
 interface Props {
   lines: SubgroupSurvivalLine[]
@@ -20,19 +22,66 @@ interface Props {
   /** Per-line stroke colors, indexed like `lines`; defaults to the subgroup palette. */
   colors?: readonly string[]
   yLabel?: string
+  height?: number
 }
 
 const DEFAULT_COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed']
 
+// Plot-area insets. The number-at-risk table below the chart uses the same
+// insets so its columns sit under the x-axis ticks.
+const Y_AXIS_WIDTH = 56
+const MARGIN = { top: 4, right: 24, left: 0, bottom: 24 }
+const PLOT_LEFT = MARGIN.left + Y_AXIS_WIDTH
+const PLOT_RIGHT = MARGIN.right
+
+type ChartLine = SubgroupSurvivalLine & { color: string }
+type Row = Record<string, number>
+
+const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+
+function KMTooltip({ active, payload, lines }: {
+  active?: boolean
+  payload?: readonly { payload?: Row }[]
+  lines: ChartLine[]
+}) {
+  const row = payload?.[0]?.payload
+  if (!active || !row) return null
+  return (
+    <div className="rounded border border-gray-200 bg-white px-3 py-2 text-xs shadow-sm">
+      <div className="font-medium text-gray-700 mb-1">{row.time} months</div>
+      {lines.map((line, i) => {
+        const s = row[`g${i}`]
+        if (s == null) return null
+        const lo = row[`g${i}_lower`]
+        const hi = row[`g${i}_upper`]
+        return (
+          <div key={`${line.label}-${i}`} style={{ color: line.color }}>
+            {line.label}: {pct(s)}
+            {lo != null && hi != null && (
+              <span className="text-gray-500"> (95% CI {pct(lo)}–{pct(hi)})</span>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /**
- * Shared Kaplan-Meier step chart for a set of labelled survival lines.
+ * Shared Kaplan-Meier step chart for a set of labelled survival lines. Every
+ * KM view in the app renders through this component so each curve always
+ * carries its own uncertainty: a shaded 95% confidence band, n and event
+ * counts, the median with its 95% CI, a number-at-risk table, and a warning
+ * when a curve rests on too few events.
+ *
  * Lines with no curve points are dropped from the plot and legend.
  */
 export default function KMGroupChart({
   lines, xLabel = 'Months from 1st-line start', legendExtra, colors, yLabel = 'Survival probability',
+  height = 300,
 }: Props) {
   // Keep each line's color tied to its original index even after empty lines are dropped.
-  const validLines = useMemo(
+  const validLines = useMemo<ChartLine[]>(
     () => (lines ?? [])
       .map((l, i) => ({ ...l, color: (colors ?? DEFAULT_COLORS)[i % (colors ?? DEFAULT_COLORS).length] }))
       .filter((l) => l.curve && l.curve.length > 0),
@@ -44,6 +93,12 @@ export default function KMGroupChart({
     [validLines]
   )
 
+  const ticks = useMemo(
+    () => kmTicks(Math.max(0, ...validLines.map((l) => l.curve[l.curve.length - 1].time))),
+    [validLines]
+  )
+  const xMax = ticks[ticks.length - 1]
+
   if (validLines.length === 0) {
     return (
       <div className="flex items-center justify-center h-40 text-gray-400 text-sm">
@@ -52,20 +107,32 @@ export default function KMGroupChart({
     )
   }
 
+  const thin = validLines.filter((l) => l.low_events)
+  const showAtRisk = xMax > 0 && validLines.every((l) => (l.at_risk_monthly?.length ?? 0) > 0)
+
   return (
     <div>
+      {thin.length > 0 && (
+        <ThinDataWarning>
+          <span className="font-semibold">Too few events for firm conclusions.</span>{' '}
+          {thin.map((l) => `${l.label} (${l.events ?? 0} ${l.events === 1 ? 'event' : 'events'} in ${l.n} patients)`).join(', ')}
+          {thin.length === 1 ? ' has' : ' have'} fewer than {thin[0].min_events ?? 10} events.
+          Read {thin.length === 1 ? 'this curve' : 'these curves'} with the confidence band;
+          medians and comparisons are unreliable.
+        </ThinDataWarning>
+      )}
+
       {/* Legend */}
       <div className="flex flex-wrap items-center gap-4 mb-4">
-        <div className="flex flex-wrap gap-6">
+        <div className="flex flex-wrap gap-x-6 gap-y-1">
           {validLines.map((line, i) => (
             <div key={`${line.label}-${i}`} className="flex items-center gap-2">
               <span className="inline-block w-8 h-0.5" style={{ backgroundColor: line.color }} />
               <span className="text-xs text-gray-600">
                 <span className="font-semibold">{line.label}</span>
                 {' · n='}{line.n}
-                {line.median != null
-                  ? ` · median ${line.median.toFixed(1)} mo`
-                  : ' · median NR'}
+                {line.events != null && ` · ${line.events} ${line.events === 1 ? 'event' : 'events'}`}
+                {' · '}{formatMedian(line)}
               </span>
             </div>
           ))}
@@ -73,33 +140,50 @@ export default function KMGroupChart({
         {legendExtra}
       </div>
 
-      <ResponsiveContainer width="100%" height={300}>
-        <LineChart data={chartData} margin={{ top: 4, right: 24, left: 0, bottom: 24 }}>
+      <ResponsiveContainer width="100%" height={height}>
+        <ComposedChart data={chartData} margin={MARGIN}>
           <XAxis
             dataKey="time"
             type="number"
             label={{ value: xLabel, position: 'insideBottom', offset: -12, fontSize: 11 }}
             tick={{ fontSize: 11 }}
-            domain={[0, 'auto']}
+            ticks={ticks}
+            domain={[0, xMax]}
           />
           <YAxis
+            width={Y_AXIS_WIDTH}
             domain={[0, 1]}
             tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`}
             tick={{ fontSize: 11 }}
             label={{ value: yLabel, angle: -90, position: 'insideLeft', fontSize: 11, offset: 10 }}
           />
-          <Tooltip
-            formatter={(v: unknown, name: unknown) => {
-              const nameStr = String(name)
-              if (nameStr.endsWith('_lower') || nameStr.endsWith('_upper')) return null
-              const idx = Number(nameStr.replace('g', ''))
-              const label = validLines[idx]?.label ?? nameStr
-              return [`${(Number(v) * 100).toFixed(1)}%`, label]
-            }}
-            labelFormatter={(t: unknown) => `${Number(t)} months`}
-            contentStyle={{ fontSize: 12 }}
-          />
+          <Tooltip content={(props) => (
+            <KMTooltip
+              active={props.active}
+              payload={props.payload as readonly { payload?: Row }[] | undefined}
+              lines={validLines}
+            />
+          )} />
           <ReferenceLine y={0.5} stroke="#9ca3af" strokeDasharray="4 4" />
+          {/* 95% confidence bands — drawn first so the curves sit on top */}
+          {validLines.map((line, i) => (
+            <Area
+              key={`${line.label}-${i}_band`}
+              type="stepAfter"
+              dataKey={(d: Row) =>
+                d[`g${i}_lower`] != null && d[`g${i}_upper`] != null
+                  ? [d[`g${i}_lower`], d[`g${i}_upper`]]
+                  : undefined
+              }
+              name={`g${i}_band`}
+              stroke="none"
+              fill={line.color}
+              fillOpacity={0.14}
+              activeDot={false}
+              legendType="none"
+              isAnimationActive={false}
+            />
+          ))}
           {validLines.map((line, i) => (
             <Line
               key={`${line.label}-${i}`}
@@ -109,37 +193,45 @@ export default function KMGroupChart({
               stroke={line.color}
               strokeWidth={2}
               dot={false}
+              // Bands are static, so the curve must not lag behind them on a draw-in animation
+              isAnimationActive={false}
             />
           ))}
-          {/* CI bands — dashed, low opacity, excluded from legend/tooltip */}
-          {validLines.map((line, i) => [
-            <Line
-              key={`${line.label}-${i}_lower`}
-              type="stepAfter"
-              dataKey={`g${i}_lower`}
-              name={`g${i}_lower`}
-              stroke={line.color}
-              strokeWidth={1}
-              strokeOpacity={0.3}
-              strokeDasharray="3 3"
-              dot={false}
-              legendType="none"
-            />,
-            <Line
-              key={`${line.label}-${i}_upper`}
-              type="stepAfter"
-              dataKey={`g${i}_upper`}
-              name={`g${i}_upper`}
-              stroke={line.color}
-              strokeWidth={1}
-              strokeOpacity={0.3}
-              strokeDasharray="3 3"
-              dot={false}
-              legendType="none"
-            />,
-          ])}
-        </LineChart>
+        </ComposedChart>
       </ResponsiveContainer>
+
+      {showAtRisk && (
+        <div className="mt-1" role="table" aria-label="Number at risk">
+          <div className="text-[11px] font-medium text-gray-500" style={{ paddingLeft: PLOT_LEFT }}>
+            Number at risk
+          </div>
+          {validLines.map((line, i) => (
+            <div
+              key={`${line.label}-${i}`}
+              role="row"
+              aria-label={line.label}
+              title={line.label}
+              className="relative h-4"
+              style={{ marginLeft: PLOT_LEFT, marginRight: PLOT_RIGHT }}
+            >
+              <span
+                className="absolute top-1.5 inline-block w-2 h-2 rounded-full"
+                style={{ backgroundColor: line.color, left: -PLOT_LEFT + 8 }}
+              />
+              {ticks.map((t) => (
+                <span
+                  key={t}
+                  role="cell"
+                  className="absolute -translate-x-1/2 text-[11px] tabular-nums"
+                  style={{ left: `${(t / xMax) * 100}%`, color: line.color }}
+                >
+                  {atRiskAt(line.at_risk_monthly, t)}
+                </span>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

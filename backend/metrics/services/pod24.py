@@ -17,7 +17,8 @@ Groups:
   - no_pod24     — event after 24 months, or no event with >= 24 months follow-up
   - unevaluable  — no 1L start date, or censored before 24 months with no event
 """
-from metrics.services.km_utils import km_result, log_rank_p
+from metrics.services.km_utils import km_result, log_rank_p, pairwise_hr
+from metrics.services.stats_utils import rate
 
 POD24_MONTHS = 24.0
 _DAYS_PER_MONTH = 30.44
@@ -142,4 +143,11 @@ def compute(qs):
             {"label": "No POD24", **km_result(shifted["no_pod24"])},
         ],
         "os_p": log_rank_p([shifted["pod24"], shifted["no_pod24"]]),
+        "os_hr": pairwise_hr(
+            [("POD24", shifted["pod24"]), ("No POD24", shifted["no_pod24"])],
+            reference="No POD24",
+        ),
+        # POD24 rate among evaluable patients (unevaluable excluded from the
+        # denominator), with a Wilson 95% CI.
+        "pod24_rate": rate(counts["pod24"], counts["pod24"] + counts["no_pod24"]),
     }

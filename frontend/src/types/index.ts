@@ -90,6 +90,19 @@ export interface TherapyOutcomes {
   outcomes: Record<string, number>
   total: number
   orr_pct: number
+  /** ORR with Wilson 95% CI and thin-denominator flag. */
+  orr?: Rate
+}
+
+/** A proportion with its uncertainty (percentages; CI is Wilson 95%). */
+export interface Rate {
+  count: number
+  n: number
+  pct: number
+  ci_low: number | null
+  ci_high: number | null
+  /** Denominator below the configured threshold — too thin for conclusions. */
+  low_n: boolean
 }
 
 export interface TherapyCount {
@@ -233,20 +246,36 @@ export interface MetricsResponse {
     groups: { key: string; label: string; count: number; pct: number }[]
     os: SubgroupSurvivalLine[]
     os_p: number | null
+    os_hr?: HazardRatioRow[]
+    /** POD24 rate among evaluable patients. */
+    pod24_rate?: Rate
   }
   landmark_response?: {
     clock_start: string
-    landmarks: { months: number; cr_count: number; evaluable: number; pct: number }[]
+    landmarks: {
+      months: number; cr_count: number; evaluable: number; pct: number
+      ci_low?: number | null; ci_high?: number | null; low_n?: boolean
+    }[]
   }
   pathway_outcomes?: {
     min_n: number
     pathways: { label: string; n: number; os: SurvivalLine }[]
+    os_p?: number | null
+    os_hr?: HazardRatioRow[]
+  }
+  /** Filtered cohort vs. the rest of its disease population; absent when the cohort is the whole population. */
+  survival_vs_rest?: {
+    reference_label: string
+    os:  HazardRatio | null
+    pfs: HazardRatio | null
+    efs: HazardRatio | null
   }
   transformation?: {
     evaluable: number
     unknown: number
     transformed_count: number
     transformed_pct: number
+    transformed_rate?: Rate
     time_to_transformation: {
       n: number
       median_months: number | null
@@ -270,10 +299,39 @@ export interface ForestPlotRow {
 }
 
 export interface SurvivalLine {
+  /** KM step points; ci_lower / ci_upper are the 95% log-log Greenwood band. */
   curve: { time: number; survival: number; at_risk: number; ci_lower?: number; ci_upper?: number }[]
   n: number
   events?: number
   median: number | null
+  /** 95% CI for the median (Brookmeyer-Crowley); null = not estimable. */
+  median_ci_lower?: number | null
+  median_ci_upper?: number | null
+  /** Number at risk at each whole month; index = month. */
+  at_risk_monthly?: number[]
+  /** Fewer events than `min_events` — too thin to support conclusions. */
+  low_events?: boolean
+  min_events?: number
+}
+
+/** Two-group comparison: Peto hazard ratio with 95% CI and log-rank p. */
+export interface HazardRatio {
+  hr: number
+  ci_low: number
+  ci_high: number
+  p_value: number
+  n_comparison: number
+  events_comparison: number
+  n_reference: number
+  events_reference: number
+  /** Either arm has fewer events than `min_events`. */
+  low_events: boolean
+  min_events: number
+}
+
+export interface HazardRatioRow extends HazardRatio {
+  comparison: string
+  reference: string
 }
 
 export interface SubgroupSurvivalLine extends SurvivalLine {
@@ -285,6 +343,8 @@ export interface SubgroupStratification {
   pfs:   SubgroupSurvivalLine[]
   os_p?: number | null
   pfs_p?: number | null
+  os_hr?: HazardRatioRow[]
+  pfs_hr?: HazardRatioRow[]
 }
 
 /** One cohort plotted on the dashboard: the primary cohort or a saved comparison cohort. */

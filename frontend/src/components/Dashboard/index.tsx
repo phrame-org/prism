@@ -332,7 +332,7 @@ export default function Dashboard({ metrics, loading, disease, user, onLogout, a
               onExport={canExport ? chartExportHandler('survival') : undefined}>
               {comparing
                 ? <KMCompare series={series} options={SURVIVAL_OPTIONS} />
-                : metrics?.survival ? <SurvivalCurves data={metrics.survival} /> : <NoDataPlaceholder />}
+                : metrics?.survival ? <SurvivalCurves data={metrics.survival} comparison={metrics.survival_vs_rest} /> : <NoDataPlaceholder />}
             </MetricCard>
 
             {isMultipleMyeloma && (

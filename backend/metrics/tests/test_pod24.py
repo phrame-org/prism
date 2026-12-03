@@ -209,3 +209,62 @@ def test_compute_empty_queryset():
     assert all(g["count"] == 0 for g in groups.values())
     assert all(line["n"] == 0 and line["curve"] == [] for line in result["os"])
     assert result["os_p"] is None
+
+
+# ---------------------------------------------------------------------------
+# Uncertainty: POD24 rate CI and hazard ratio
+# ---------------------------------------------------------------------------
+
+def test_pod24_rate_uses_evaluable_denominator_with_wilson_ci():
+    start = D(2015, 1, 1)
+    rows = (
+        # 3 POD24
+        [_row(first_line_start_date=start,
+              first_line_end_date=_months_after(start, 10),
+              first_line_outcome="Progressive Disease",
+              last_treatment=_months_after(start, 40)) for _ in range(3)]
+        # 9 no POD24
+        + [_row(first_line_start_date=start,
+                last_treatment=_months_after(start, 48)) for _ in range(9)]
+        # 4 unevaluable — must not dilute the rate
+        + [_row(first_line_start_date=start,
+                last_treatment=_months_after(start, 6)) for _ in range(4)]
+    )
+    rate = compute(_FakeQS(rows))["pod24_rate"]
+    assert (rate["count"], rate["n"], rate["pct"]) == (3, 12, 25.0)
+    assert rate["ci_low"] < 25.0 < rate["ci_high"]
+    assert rate["ci_high"] - rate["ci_low"] > 30      # n = 12 → wide interval
+    assert rate["low_n"] is False
+
+
+def test_pod24_rate_flags_thin_denominator():
+    start = D(2015, 1, 1)
+    rows = [_row(first_line_start_date=start,
+                 last_treatment=_months_after(start, 48)) for _ in range(4)]
+    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is True
+
+
+def test_pod24_hazard_ratio_is_against_the_no_pod24_group():
+    start = D(2010, 1, 1)
+    rows = (
+        # POD24: progressed at 10 mo, died 30-41 mo
+        [_row(first_line_start_date=start,
+              first_line_end_date=_months_after(start, 10),
+              first_line_outcome="Progressive Disease",
+              death_date=_months_after(start, 30 + i)) for i in range(12)]
+        # No POD24: died 90-112 mo
+        + [_row(first_line_start_date=start,
+                death_date=_months_after(start, 90 + 2 * i)) for i in range(12)]
+    )
+    result = compute(_FakeQS(rows))
+    assert len(result["os_hr"]) == 1
+    hr = result["os_hr"][0]
+    assert (hr["comparison"], hr["reference"]) == ("POD24", "No POD24")
+    assert hr["hr"] > 1 and hr["ci_low"] > 1
+    assert hr["p_value"] == result["os_p"]
+
+
+def test_pod24_empty_queryset_has_no_comparison():
+    result = compute(_FakeQS([]))
+    assert result["os_hr"] == []
+    assert result["pod24_rate"]["n"] == 0 and result["pod24_rate"]["ci_low"] is None

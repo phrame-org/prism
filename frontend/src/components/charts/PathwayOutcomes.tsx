@@ -1,5 +1,6 @@
 import type { MetricsResponse } from '../../types'
 import KMGroupChart from './KMGroupChart'
+import { HazardRatioTable, PValueBadge } from './kmStats'
 
 type PathwayOutcomesData = NonNullable<MetricsResponse['pathway_outcomes']>
 
@@ -22,10 +23,15 @@ export default function PathwayOutcomes({ data }: Props) {
 
   return (
     <div>
-      <KMGroupChart lines={lines} />
+      <KMGroupChart lines={lines} legendExtra={<PValueBadge p={data.os_p} />} />
+      <HazardRatioTable
+        title="Hazard ratios vs. the most common pathway"
+        rows={(data.os_hr ?? []).map((r) => ({ label: `${r.comparison} vs ${r.reference}`, stat: r }))}
+      />
       <p className="text-xs text-gray-400 mt-2">
         Overall survival from first-line start for the most common 1L → 2L pathway combinations.
         Only pathways with at least {data.min_n} patients are shown; small pathways are unreliable.
+        Shaded bands = 95% CI.
         Legend n = patients with survival dates, which can be smaller than the pathway total.
       </p>
     </div>

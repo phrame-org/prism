@@ -1,20 +1,12 @@
 import type { MetricsResponse } from '../../types'
 import KMGroupChart from './KMGroupChart'
+import { HazardRatioTable, PValueBadge, ThinDataWarning } from './kmStats'
+import { formatRateCI } from '../../utils/kmChartUtils'
 
 type Pod24Data = NonNullable<MetricsResponse['pod24']>
 
 interface Props {
   data: Pod24Data
-}
-
-function PValueBadge({ p }: { p: number | null | undefined }) {
-  if (p == null) return null
-  const label = p < 0.001 ? 'p < 0.001' : p < 0.05 ? `p = ${p.toFixed(3)}` : `p = ${p.toFixed(2)}`
-  return (
-    <span className="inline-flex items-center rounded-full bg-gray-100 border border-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
-      {label}
-    </span>
-  )
 }
 
 export default function Pod24({ data }: Props) {
@@ -54,7 +46,26 @@ export default function Pod24({ data }: Props) {
         </div>
       </div>
 
+      {data.pod24_rate && data.pod24_rate.n > 0 && (
+        <p className="text-xs text-gray-600 mb-3">
+          POD24 rate among evaluable patients:{' '}
+          <span className="font-semibold">{formatRateCI(data.pod24_rate)}</span>
+          {' · '}{data.pod24_rate.count}/{data.pod24_rate.n}
+        </p>
+      )}
+      {data.pod24_rate?.low_n && (
+        <ThinDataWarning>
+          <span className="font-semibold">Small denominator.</span> Only {data.pod24_rate.n} evaluable
+          patients — the POD24 rate is unreliable; read it with its confidence interval.
+        </ThinDataWarning>
+      )}
+
       <KMGroupChart lines={data.os} xLabel="Months from 24-month landmark" />
+
+      <HazardRatioTable
+        title="Overall survival from the landmark"
+        rows={(data.os_hr ?? []).map((r) => ({ label: `${r.comparison} vs ${r.reference}`, stat: r }))}
+      />
 
       <p className="text-xs text-gray-400 mt-2">
         POD24 = progression (or death, or start of next-line therapy as a progression surrogate)

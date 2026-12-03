@@ -1,6 +1,8 @@
 from collections import defaultdict
 from django.db.models import Count
 
+from metrics.services.stats_utils import rate
+
 
 OUTCOME_ORDER = [
     "Complete Response",
@@ -35,6 +37,8 @@ def _therapy_response_table(qs, therapy_field, outcome_field):
             "outcomes": {o: outcomes[o] for o in OUTCOME_ORDER if outcomes.get(o)},
             "total":    total,
             "orr_pct":  round(responding / total * 100, 1) if total else 0,
+            # ORR with Wilson 95% CI and a thin-denominator flag
+            "orr":      rate(responding, total),
         })
 
     result.sort(key=lambda x: -x['total'])

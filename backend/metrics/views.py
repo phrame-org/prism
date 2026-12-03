@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+from django.http import QueryDict
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -20,6 +23,7 @@ from metrics.services import (
     dor,
     forest_plot,
     cohort_characterization,
+    cohort_comparison,
     incidence,
     time_to_treatment,
     disease_state,
@@ -45,6 +49,41 @@ def _is_mm_request(request) -> bool:
 def _is_fl_request(request) -> bool:
     disease = (request.query_params.get("disease") or "").strip().lower()
     return disease in FL_ONLY_DISEASES
+
+
+# Filters that define the population a cohort is drawn from. Everything else
+# narrows the cohort within that population.
+_SCOPE_PARAMS = ("disease", "org")
+
+
+def _population_scope(request, base):
+    """
+    The population the cohort was filtered out of: the org-scoped base with
+    only the disease / org selection applied. Used as the comparator universe
+    for the cohort-vs-rest survival comparison.
+    """
+    params = QueryDict(mutable=True)
+    for key in _SCOPE_PARAMS:
+        values = request.query_params.getlist(key)
+        if values:
+            params.setlist(key, values)
+    return apply_cohort_filters(SimpleNamespace(query_params=params), qs=base)
+
+
+def _survival_vs_rest(request, base, qs, count):
+    """
+    Log-rank / hazard ratio of the cohort against the rest of its population.
+    Returns None when the cohort is the whole population (nothing to compare).
+    """
+    scope = _population_scope(request, base)
+    if scope.count() <= count:
+        return None
+    rest = scope.exclude(pk__in=qs.values("pk"))
+    disease = (request.query_params.get("disease") or "").strip()
+    return {
+        "reference_label": f"Rest of {disease} population" if disease else "All other patients",
+        **cohort_comparison.compute(qs, rest),
+    }
 
 
 @api_view(["GET"])
@@ -98,5 +137,9 @@ def metrics(request):
         # or the transformation chart can never see them.
         t_qs = apply_cohort_filters(request, include_transformed=True, qs=base)
         payload["transformation"] = transformation.compute(t_qs)
+
+    vs_rest = _survival_vs_rest(request, base, qs, count)
+    if vs_rest:
+        payload["survival_vs_rest"] = vs_rest
 
     return Response(payload)

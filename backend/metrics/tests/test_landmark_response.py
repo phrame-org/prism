@@ -127,3 +127,37 @@ def test_structure_and_clock_start():
     result = compute(_FakeQS([]))
     assert result["clock_start"] == "first_line_start_date"
     assert [e["months"] for e in result["landmarks"]] == LANDMARK_MONTHS
+
+
+# ---------------------------------------------------------------------------
+# Uncertainty: Wilson CI and thin-denominator flag
+# ---------------------------------------------------------------------------
+
+def test_landmark_rates_carry_wilson_ci():
+    start = datetime.date(2020, 1, 1)
+    cr = [_row(first_line_start_date=start,
+               first_line_end_date=_months_after(start, 6),
+               first_line_outcome="Complete Response") for _ in range(6)]
+    pr = [_row(first_line_start_date=start,
+               first_line_end_date=_months_after(start, 6),
+               first_line_outcome="Partial Response") for _ in range(6)]
+    lm = _landmarks_by_month(compute(_FakeQS(cr + pr)))[12]
+    assert lm["pct"] == 50.0
+    assert (lm["ci_low"], lm["ci_high"]) == (25.4, 74.6)
+    assert lm["low_n"] is False
+
+
+def test_landmark_rate_flags_thin_denominator():
+    start = datetime.date(2020, 1, 1)
+    rows = [_row(first_line_start_date=start,
+                 first_line_end_date=_months_after(start, 6),
+                 first_line_outcome="Complete Response") for _ in range(3)]
+    lm = _landmarks_by_month(compute(_FakeQS(rows)))[12]
+    assert lm["pct"] == 100.0
+    assert lm["ci_low"] < 50 and lm["ci_high"] == 100.0   # 3/3 is not "100% certain"
+    assert lm["low_n"] is True
+
+
+def test_landmark_without_evaluable_patients_has_no_ci():
+    for lm in compute(_FakeQS([]))["landmarks"]:
+        assert lm["ci_low"] is None and lm["ci_high"] is None and lm["low_n"] is False

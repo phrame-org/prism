@@ -11,6 +11,7 @@ import {
 } from 'recharts'
 import type { MetricsResponse } from '../../types'
 import KMGroupChart from './KMGroupChart'
+import { ThinDataWarning } from './kmStats'
 
 type TransformationData = NonNullable<MetricsResponse['transformation']>
 
@@ -58,6 +59,11 @@ export default function TransformationChart({ data }: Props) {
           <div className="text-xs font-medium text-gray-500 mb-1">Transformed to DLBCL</div>
           <div className="text-2xl font-bold text-gray-900">{data.transformed_count.toLocaleString()}</div>
           <div className="text-xs text-gray-400">{data.transformed_pct.toFixed(1)}% of {data.evaluable.toLocaleString()} evaluable</div>
+          {data.transformed_rate?.ci_low != null && data.transformed_rate.ci_high != null && (
+            <div className="text-xs text-gray-400">
+              95% CI {data.transformed_rate.ci_low.toFixed(1)}–{data.transformed_rate.ci_high.toFixed(1)}%
+            </div>
+          )}
         </div>
         <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm min-w-[150px]">
           <div className="text-xs font-medium text-gray-500 mb-1">Median time to transformation</div>
@@ -73,6 +79,13 @@ export default function TransformationChart({ data }: Props) {
           </div>
         )}
       </div>
+
+      {data.transformed_rate?.low_n && (
+        <ThinDataWarning>
+          <span className="font-semibold">Small denominator.</span> Only {data.evaluable} evaluable
+          patients — the transformation rate is unreliable; read it with its confidence interval.
+        </ThinDataWarning>
+      )}
 
       <div className="grid grid-cols-2 gap-6">
         {/* When — histogram */}
