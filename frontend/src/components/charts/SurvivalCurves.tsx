@@ -25,6 +25,10 @@ export default function SurvivalCurves({ data, landmarkMonths, comparison }: Pro
   )
   if (!data) return null
 
+  const comparisonTitle = comparison
+    ? `This cohort vs. ${comparison.reference_label.replace(/^./, (c) => c.toLowerCase())}`
+    : ''
+
   const hasAny = LINE_CONFIG.some(({ key }) => data[key].curve.length > 1)
   if (!hasAny) {
     return (
@@ -58,9 +62,21 @@ export default function SurvivalCurves({ data, landmarkMonths, comparison }: Pro
         </>}
       </p>
 
-      {comparison && landmarkMonths == null && (
+      {comparison && landmarkMonths == null && (comparison.not_comparable?.length ?? 0) > 0 && (
+        <div className="mt-4">
+          <h4 className="text-xs font-semibold text-gray-700 mb-1">{comparisonTitle}</h4>
+          <p className="text-xs text-gray-500">
+            Not shown. This cohort is selected on {comparison.not_comparable!.join(', ')} — something
+            that happens after treatment starts. Its patients had to survive long enough to qualify,
+            so comparing them with everyone else from first-line start would overstate their
+            survival (immortal-time bias).
+          </p>
+        </div>
+      )}
+
+      {comparison && landmarkMonths == null && !comparison.not_comparable?.length && (
         <HazardRatioTable
-          title={`This cohort vs. ${comparison.reference_label.replace(/^./, (c) => c.toLowerCase())}`}
+          title={comparisonTitle}
           armsLabel="cohort · rest"
           rows={LINE_CONFIG.map(({ key, label }) => ({ label, stat: comparison[key] }))}
         />

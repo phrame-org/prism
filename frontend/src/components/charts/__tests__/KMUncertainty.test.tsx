@@ -170,6 +170,23 @@ describe('comparisons: hazard ratio and log-rank p', () => {
     expect(screen.getByText(/Exploratory, unadjusted comparison/)).toBeInTheDocument()
   })
 
+  it('withholds the comparison, and says why, for a cohort defined after treatment start', () => {
+    render(
+      <SurvivalCurves
+        data={{ os: solid, pfs: solid, efs: solid }}
+        comparison={{
+          reference_label: 'Rest of Multiple Myeloma population',
+          not_comparable: ['second-line therapy', 'stem cell transplant'],
+          os: null, pfs: null, efs: null,
+        }}
+      />
+    )
+    expect(screen.getByText('This cohort vs. rest of Multiple Myeloma population')).toBeInTheDocument()
+    expect(screen.getByText(/selected on second-line therapy, stem cell transplant/)).toBeInTheDocument()
+    expect(screen.getByText(/immortal-time bias/)).toBeInTheDocument()
+    expect(screen.queryByText('HR (95% CI)')).not.toBeInTheDocument()
+  })
+
   it('has no comparison block when the cohort is the whole population', () => {
     render(<SurvivalCurves data={{ os: solid, pfs: solid, efs: solid }} />)
     expect(screen.queryByText(/This cohort vs\./)).not.toBeInTheDocument()
@@ -253,6 +270,8 @@ describe('comparisons: hazard ratio and log-rank p', () => {
       />
     )
     expect(screen.getByText('25.0% (95% CI 8.9–53.2)')).toBeInTheDocument()
+    expect(screen.getByText(/Kaplan-Meier estimate at 24 months/)).toBeInTheDocument()
+    expect(screen.getByText(/3 events among\s+12 patients with follow-up/)).toBeInTheDocument()
     expect(screen.getByText('POD24 vs No POD24')).toBeInTheDocument()
     expect(screen.getByText('1.84 (1.12–3.02)')).toBeInTheDocument()
   })
@@ -271,7 +290,7 @@ describe('rates carry Wilson intervals', () => {
     const { container } = render(<LandmarkResponse data={landmarks} />)
     expect(screen.getByText(/6\/12 evaluable · 50\.0% \(95% CI 25\.4–74\.6\)/)).toBeInTheDocument()
     expect(screen.getByText(/Whiskers = 95% CI/)).toBeInTheDocument()
-    expect(container.querySelector('.recharts-responsive-container, .recharts-wrapper')).not.toBeNull()
+    expect(container.querySelectorAll('.recharts-errorBar').length).toBeGreaterThan(0)
   })
 
   it('landmark response: flags a 3-of-3 rate instead of presenting it as 100%', () => {

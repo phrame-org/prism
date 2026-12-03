@@ -122,6 +122,20 @@ def test_pathways_carry_log_rank_and_hr_against_the_most_common_pathway():
     assert hr["low_events"] is False
 
 
+def test_regimens_that_shorten_to_the_same_label_stay_distinguishable():
+    rows = (
+        _dying_rows("THP (Paclitaxel)", "T-DM1", [2030 + i for i in range(8)])
+        + _dying_rows("THP (Docetaxel)", "T-DM1", [2022 + 2 * i for i in range(6)])
+    )
+    result = compute(_FakeQS(rows))
+    labels = [p["label"] for p in result["pathways"]]
+    assert labels == ["THP → T-DM1", "THP (Docetaxel) → T-DM1"]
+    assert len(set(labels)) == 2
+    assert [(r["comparison"], r["reference"]) for r in result["os_hr"]] == [
+        ("THP (Docetaxel) → T-DM1", "THP → T-DM1"),
+    ]
+
+
 def test_single_pathway_has_no_comparison():
     result = compute(_FakeQS(_combo_rows("BR", "R2", 6)))
     assert result["os_p"] is None

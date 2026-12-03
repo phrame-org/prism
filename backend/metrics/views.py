@@ -56,6 +56,34 @@ def _is_fl_request(request) -> bool:
 _SCOPE_PARAMS = ("disease", "org")
 
 
+# Filters defined by something that happens after first-line start — the clock
+# start of OS / PFS / EFS. A cohort selected on them either had to survive long
+# enough to qualify (immortal-time bias) or is selected on the endpoint itself,
+# so comparing it with everyone else from baseline measures the selection rule,
+# not survival. The comparison is withheld and the UI says why.
+_POST_BASELINE_PARAMS = {
+    "therapy_lines_min":   "number of therapy lines",
+    "therapy_lines_max":   "number of therapy lines",
+    "second_line_therapy": "second-line therapy",
+    "later_therapy":       "later-line therapy",
+    "first_line_outcome":  "first-line outcome",
+    "second_line_outcome": "second-line outcome",
+    "later_outcome":       "later-line outcome",
+    "refractory_status":   "refractory status",
+    "has_sct":             "stem cell transplant",
+    "mrd_status":          "MRD status",
+}
+
+
+def _post_baseline_filters(request):
+    """Labels of the active filters that are defined after the survival clock starts."""
+    labels = []
+    for key, label in _POST_BASELINE_PARAMS.items():
+        if any(request.query_params.getlist(key)) and label not in labels:
+            labels.append(label)
+    return labels
+
+
 def _population_scope(request, base):
     """
     The population the cohort was filtered out of: the org-scoped base with
@@ -83,9 +111,18 @@ def _survival_vs_rest(request, base, qs, count):
     scope = _population_scope(request, base)
     if scope.count() <= count:
         return None
+    reference_label = f"Rest of {disease} population"
+    post_baseline = _post_baseline_filters(request)
+    if post_baseline:
+        return {
+            "reference_label": reference_label,
+            "not_comparable": post_baseline,
+            "os": None, "pfs": None, "efs": None,
+        }
     rest = scope.exclude(pk__in=qs.values("pk"))
     return {
-        "reference_label": f"Rest of {disease} population",
+        "reference_label": reference_label,
+        "not_comparable": [],
         **cohort_comparison.compute(qs, rest),
     }
 

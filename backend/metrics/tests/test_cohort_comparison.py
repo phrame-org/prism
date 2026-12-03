@@ -179,6 +179,7 @@ def test_view_compares_filtered_cohort_against_rest_of_disease_population():
     assert resp.status_code == 200
     vs_rest = resp.data["survival_vs_rest"]
     assert vs_rest["reference_label"] == "Rest of Mantle Cell Lymphoma population"
+    assert vs_rest["not_comparable"] == []
     assert vs_rest["os"] == {"hr": 1.5}
 
     # The scope keeps only the population-defining filters — the narrowing
@@ -189,6 +190,70 @@ def test_view_compares_filtered_cohort_against_rest_of_disease_population():
     scope_qs.exclude.assert_called_once()
     assert "pk__in" in scope_qs.exclude.call_args.kwargs
     comparison.assert_called_once_with(cohort_qs, scope_qs.exclude.return_value)
+
+
+def test_view_withholds_comparison_for_cohorts_defined_after_treatment_start():
+    """A cohort selected on a post-baseline event (got a 2nd line, had SCT, a
+    response outcome) survived long enough to qualify — comparing it with
+    everyone else from first-line start would show a spurious benefit."""
+    resp, comparison, *_ = _run_metrics(
+        "disease=Multiple+Myeloma&has_sct=true&second_line_therapy=DRd&stage=I",
+        cohort_count=40, scope_count=400,
+    )
+    vs_rest = resp.data["survival_vs_rest"]
+    assert vs_rest["not_comparable"] == ["second-line therapy", "stem cell transplant"]
+    assert vs_rest["os"] is None and vs_rest["pfs"] is None and vs_rest["efs"] is None
+    assert vs_rest["reference_label"] == "Rest of Multiple Myeloma population"
+    comparison.assert_not_called()
+
+
+def test_view_reports_one_label_for_paired_post_baseline_filters():
+    resp, *_ = _run_metrics(
+        "disease=Multiple+Myeloma&therapy_lines_min=2&therapy_lines_max=4",
+        cohort_count=40, scope_count=400,
+    )
+    assert resp.data["survival_vs_rest"]["not_comparable"] == ["number of therapy lines"]
+
+
+def test_view_compares_cohorts_defined_at_baseline():
+    resp, comparison, *_ = _run_metrics(
+        "disease=Multiple+Myeloma&stage=I&gender=male&ecog=0&first_line_therapy=VRd&age_min=60",
+        cohort_count=40, scope_count=400,
+    )
+    assert resp.data["survival_vs_rest"]["not_comparable"] == []
+    comparison.assert_called_once()
+
+
+def test_population_scope_runs_through_the_real_filter_code():
+    """Unmocked: the request shim must work with apply_cohort_filters, keep the
+    disease filter, drop the narrowing ones, and the rest arm must exclude the
+    cohort by primary key."""
+    from types import SimpleNamespace
+    from django.http import QueryDict
+    from cohorts.filters import apply_cohort_filters
+    from metrics.views import _population_scope
+    from patients.models import PatientInfo
+
+    request = SimpleNamespace(
+        query_params=QueryDict("disease=Mantle+Cell+Lymphoma&gender=male&ecog=0&age_min=60")
+    )
+    base = PatientInfo.objects.all()
+    cohort = apply_cohort_filters(request, qs=base)
+    scope = _population_scope(request, base)
+    rest = scope.exclude(pk__in=cohort.values("pk"))
+
+    def where(queryset):
+        # Only the WHERE clause — the SELECT list names every column
+        return str(queryset.query).lower().split(" where ", 1)[1]
+
+    scope_where, cohort_where, rest_where = where(scope), where(cohort), where(rest)
+    assert "mantle cell lymphoma" in scope_where
+    for narrowing in ("gender", "ecog_performance_status", "patient_age"):
+        assert narrowing in cohort_where
+        assert narrowing not in scope_where
+    # rest = scope AND NOT (pk IN (cohort subquery carrying the narrowing filters))
+    assert "not (" in rest_where and " in (select" in rest_where
+    assert "gender" in rest_where
 
 
 def test_view_keeps_org_selection_in_the_comparator_scope():

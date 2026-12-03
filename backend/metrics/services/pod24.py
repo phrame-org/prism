@@ -17,8 +17,7 @@ Groups:
   - no_pod24     — event after 24 months, or no event with >= 24 months follow-up
   - unevaluable  — no 1L start date, or censored before 24 months with no event
 """
-from metrics.services.km_utils import km_result, log_rank_p, pairwise_hr
-from metrics.services.stats_utils import rate
+from metrics.services.km_utils import km_curve, km_result, log_rank_p, min_events, pairwise_hr
 
 POD24_MONTHS = 24.0
 _DAYS_PER_MONTH = 30.44
@@ -85,12 +84,62 @@ def _os_times_events(row):
     return (duration, event)
 
 
+def _progression_time_event(row):
+    """
+    Time to the POD24-defining event from 1L start; censored at last follow-up.
+    Returns (duration_months, event) or None when the patient has no follow-up.
+    """
+    start = row["first_line_start_date"]
+    if not start:
+        return None
+    event = _event_date(row)
+    end = event or row["last_treatment"]
+    if not end:
+        return None
+    duration = (end - start).days / _DAYS_PER_MONTH
+    if duration <= 0:
+        return None
+    return (duration, event is not None)
+
+
+def _pod24_rate(times_events):
+    """
+    POD24 rate as the Kaplan-Meier estimate of progression by 24 months
+    (1 - S(24)) with its 95% CI. Unlike a count over "evaluable" patients,
+    this keeps event-free patients with short follow-up in the risk set until
+    they are censored — dropping them while keeping every early progressor
+    would bias the rate upward.
+    """
+    n = len(times_events)
+    events = sum(1 for t, ev in times_events if ev and round(t, 1) <= POD24_MONTHS)
+    at_24 = None
+    for pt in km_curve(times_events):
+        if pt["time"] > POD24_MONTHS:
+            break
+        at_24 = pt
+    # With no event yet the KM band is degenerate (0-0) — report no interval
+    # rather than false certainty.
+    has_ci = at_24 is not None and at_24["survival"] < 1
+    return {
+        "count":   events,
+        "n":       n,
+        "pct":     round((1 - at_24["survival"]) * 100, 1) if at_24 else 0,
+        "ci_low":  round((1 - at_24["ci_upper"]) * 100, 1) if has_ci else None,
+        "ci_high": round((1 - at_24["ci_lower"]) * 100, 1) if has_ci else None,
+        "low_n":   n > 0 and events < min_events(),
+    }
+
+
 def compute(qs):
     rows = qs.values(*_FIELDS)
 
     counts = {"pod24": 0, "no_pod24": 0, "unevaluable": 0}
     km_te = {"pod24": [], "no_pod24": []}
+    progression_te = []
     for row in rows:
+        progression = _progression_time_event(row)
+        if progression:
+            progression_te.append(progression)
         key = _classify(row)
         counts[key] += 1
         if key != "unevaluable":
@@ -147,7 +196,7 @@ def compute(qs):
             [("POD24", shifted["pod24"]), ("No POD24", shifted["no_pod24"])],
             reference="No POD24",
         ),
-        # POD24 rate among evaluable patients (unevaluable excluded from the
-        # denominator), with a Wilson 95% CI.
-        "pod24_rate": rate(counts["pod24"], counts["pod24"] + counts["no_pod24"]),
+        # Kaplan-Meier estimate of progression by 24 months, with 95% CI.
+        # `count` = POD24 events, `n` = patients with follow-up, `low_n` = too few events.
+        "pod24_rate": _pod24_rate(progression_te),
     }

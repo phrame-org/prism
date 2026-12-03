@@ -215,33 +215,64 @@ def test_compute_empty_queryset():
 # Uncertainty: POD24 rate CI and hazard ratio
 # ---------------------------------------------------------------------------
 
-def test_pod24_rate_uses_evaluable_denominator_with_wilson_ci():
+def _progressed(start, month):
+    return _row(first_line_start_date=start,
+                first_line_end_date=_months_after(start, month),
+                first_line_outcome="Progressive Disease",
+                last_treatment=_months_after(start, month + 6))
+
+
+def _event_free(start, follow_up_months):
+    return _row(first_line_start_date=start,
+                last_treatment=_months_after(start, follow_up_months))
+
+
+def test_pod24_rate_is_the_km_estimate_at_24_months():
+    """Everyone followed past 24 months: KM equals the simple proportion."""
     start = D(2015, 1, 1)
-    rows = (
-        # 3 POD24
-        [_row(first_line_start_date=start,
-              first_line_end_date=_months_after(start, 10),
-              first_line_outcome="Progressive Disease",
-              last_treatment=_months_after(start, 40)) for _ in range(3)]
-        # 9 no POD24
-        + [_row(first_line_start_date=start,
-                last_treatment=_months_after(start, 48)) for _ in range(9)]
-        # 4 unevaluable — must not dilute the rate
-        + [_row(first_line_start_date=start,
-                last_treatment=_months_after(start, 6)) for _ in range(4)]
-    )
+    rows = [_progressed(start, 10) for _ in range(3)] + [_event_free(start, 48) for _ in range(9)]
     rate = compute(_FakeQS(rows))["pod24_rate"]
     assert (rate["count"], rate["n"], rate["pct"]) == (3, 12, 25.0)
     assert rate["ci_low"] < 25.0 < rate["ci_high"]
-    assert rate["ci_high"] - rate["ci_low"] > 30      # n = 12 → wide interval
-    assert rate["low_n"] is False
+    assert rate["ci_high"] - rate["ci_low"] > 30      # n = 12 -> wide interval
 
 
-def test_pod24_rate_flags_thin_denominator():
+def test_pod24_rate_is_not_inflated_by_short_follow_up():
+    """Regression: a recently treated cohort — 15 early progressors, 80 patients
+    event-free but followed < 24 months, 5 event-free past 24 months. Counting
+    only "evaluable" patients gives 15/20 = 75%; the censored patients were at
+    risk while observed and must hold the estimate down."""
     start = D(2015, 1, 1)
-    rows = [_row(first_line_start_date=start,
-                 last_treatment=_months_after(start, 48)) for _ in range(4)]
-    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is True
+    rows = (
+        [_progressed(start, 6 + i) for i in range(15)]             # months 6-20
+        + [_event_free(start, 22) for _ in range(80)]
+        + [_event_free(start, 40) for _ in range(5)]
+    )
+    result = compute(_FakeQS(rows))
+    rate = result["pod24_rate"]
+    assert (rate["count"], rate["n"]) == (15, 100)
+    assert rate["pct"] == 15.0                          # not 75.0
+    assert rate["ci_low"] < 15.0 < rate["ci_high"] < 30
+    # the group tiles still report the classification counts
+    assert {g["key"]: g["count"] for g in result["groups"]} == {
+        "pod24": 15, "no_pod24": 5, "unevaluable": 80,
+    }
+
+
+def test_pod24_rate_ignores_progression_after_24_months():
+    start = D(2015, 1, 1)
+    rows = [_progressed(start, 30) for _ in range(4)] + [_event_free(start, 60) for _ in range(8)]
+    rate = compute(_FakeQS(rows))["pod24_rate"]
+    assert (rate["count"], rate["pct"]) == (0, 0.0)
+    assert rate["ci_low"] is None and rate["ci_high"] is None   # no event yet: no interval
+
+
+def test_pod24_rate_flags_too_few_events(settings):
+    start = D(2015, 1, 1)
+    rows = [_progressed(start, 10) for _ in range(3)] + [_event_free(start, 48) for _ in range(9)]
+    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is True     # 3 events < 10
+    settings.KM_MIN_EVENTS = 3
+    assert compute(_FakeQS(rows))["pod24_rate"]["low_n"] is False
 
 
 def test_pod24_hazard_ratio_is_against_the_no_pod24_group():

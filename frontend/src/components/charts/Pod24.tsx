@@ -48,15 +48,17 @@ export default function Pod24({ data }: Props) {
 
       {data.pod24_rate && data.pod24_rate.n > 0 && (
         <p className="text-xs text-gray-600 mb-3">
-          POD24 rate among evaluable patients:{' '}
+          POD24 rate (Kaplan-Meier estimate at {data.window_months} months):{' '}
           <span className="font-semibold">{formatRateCI(data.pod24_rate)}</span>
-          {' · '}{data.pod24_rate.count}/{data.pod24_rate.n}
+          {' · '}{data.pod24_rate.count} {data.pod24_rate.count === 1 ? 'event' : 'events'} among{' '}
+          {data.pod24_rate.n} patients with follow-up
         </p>
       )}
       {data.pod24_rate?.low_n && (
         <ThinDataWarning>
-          <span className="font-semibold">Small denominator.</span> Only {data.pod24_rate.n} evaluable
-          patients — the POD24 rate is unreliable; read it with its confidence interval.
+          <span className="font-semibold">Too few events for a firm rate.</span> Only{' '}
+          {data.pod24_rate.count} POD24 {data.pod24_rate.count === 1 ? 'event' : 'events'} among{' '}
+          {data.pod24_rate.n} patients — read the rate with its confidence interval.
         </ThinDataWarning>
       )}
 
@@ -71,7 +73,8 @@ export default function Pod24({ data }: Props) {
         POD24 = progression (or death, or start of next-line therapy as a progression surrogate)
         within {data.window_months} months of first-line treatment start. Clock starts at
         first-line treatment start. Patients censored before {data.window_months} months with no
-        event are unevaluable. Overall survival is compared from the {data.landmark_months}-month
+        event are unevaluable for the split, but stay in the Kaplan-Meier rate until they are
+        censored. Overall survival is compared from the {data.landmark_months}-month
         landmark — only patients alive and in follow-up at {data.landmark_months} months are
         included, because the no-POD24 group cannot by definition have deaths before that point
         and a comparison from time zero would measure the classification rule rather than

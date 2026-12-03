@@ -247,7 +247,7 @@ export interface MetricsResponse {
     os: SubgroupSurvivalLine[]
     os_p: number | null
     os_hr?: HazardRatioRow[]
-    /** POD24 rate among evaluable patients. */
+    /** Kaplan-Meier estimate of progression by 24 months; count = POD24 events, low_n = too few events. */
     pod24_rate?: Rate
   }
   landmark_response?: {
@@ -266,6 +266,11 @@ export interface MetricsResponse {
   /** Filtered cohort vs. the rest of its disease population; absent when the cohort is the whole population. */
   survival_vs_rest?: {
     reference_label: string
+    /**
+     * Active filters defined after the survival clock starts. When non-empty the
+     * comparison is withheld (it would be biased) and os / pfs / efs are null.
+     */
+    not_comparable?: string[]
     os:  HazardRatio | null
     pfs: HazardRatio | null
     efs: HazardRatio | null

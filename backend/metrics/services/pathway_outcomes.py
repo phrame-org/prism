@@ -70,6 +70,9 @@ def compute(qs):
             continue
         te = [t for t in (_os_times_events(r) for r in combo_rows) if t]
         label = f"{_short(first)} → {_short(second)}"
+        if any(label == seen for seen, _ in labelled):
+            # Two distinct regimens shortened to the same text — keep them apart
+            label = f"{first} → {second}"
         pathways.append({
             "label": label,
             "n": len(combo_rows),
