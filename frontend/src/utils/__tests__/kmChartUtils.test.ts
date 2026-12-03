@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mergeKMCurves } from '../kmChartUtils'
+import { atRiskAt, formatMedian, formatP, formatRateCI, kmTicks } from '../kmChartUtils'
 
 describe('mergeKMCurves', () => {
   it('stops each curve at its observed follow-up and omits empty groups', () => {
@@ -185,5 +186,84 @@ describe('mergeKMCurves', () => {
     const at0 = result.find(p => p.time === 0)
     expect(at0).toBeDefined()
     expect(at0!.g1).toBe(1.0)
+  })
+})
+
+describe('kmTicks', () => {
+  it('uses clinically familiar steps and covers the whole follow-up', () => {
+    expect(kmTicks(35)).toEqual([0, 6, 12, 18, 24, 30, 36])
+    expect(kmTicks(60)).toEqual([0, 12, 24, 36, 48, 60])
+    expect(kmTicks(7.5)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    expect(kmTicks(200)).toEqual([0, 36, 72, 108, 144, 180, 216])
+  })
+
+  it('always ends at or beyond the last observed time', () => {
+    for (const max of [0.4, 3, 11.9, 47, 123.4, 999, 5000]) {
+      const ticks = kmTicks(max)
+      expect(ticks[0]).toBe(0)
+      expect(ticks[ticks.length - 1]).toBeGreaterThanOrEqual(max)
+      expect(ticks.length).toBeLessThanOrEqual(10)
+    }
+  })
+
+  it('degrades to a single tick with no follow-up', () => {
+    expect(kmTicks(0)).toEqual([0])
+    expect(kmTicks(NaN)).toEqual([0])
+  })
+})
+
+describe('atRiskAt', () => {
+  it('reads the monthly series and reports 0 past the end of follow-up', () => {
+    expect(atRiskAt([21, 21, 17, 9], 0)).toBe(21)
+    expect(atRiskAt([21, 21, 17, 9], 2)).toBe(17)
+    expect(atRiskAt([21, 21, 17, 9], 12)).toBe(0)
+  })
+
+  it('returns null when the API sent no series', () => {
+    expect(atRiskAt(undefined, 0)).toBeNull()
+    expect(atRiskAt([], 0)).toBeNull()
+  })
+})
+
+describe('formatP', () => {
+  it('formats by magnitude', () => {
+    expect(formatP(0.00004)).toBe('p < 0.001')
+    expect(formatP(0.032)).toBe('p = 0.032')
+    expect(formatP(0.41)).toBe('p = 0.41')
+  })
+})
+
+describe('formatMedian', () => {
+  it('shows the median with both CI limits', () => {
+    expect(formatMedian({ median: 23, median_ci_lower: 13, median_ci_upper: 31.5 }))
+      .toBe('median 23.0 mo (95% CI 13.0–31.5)')
+  })
+
+  it('marks a limit that is not estimable', () => {
+    expect(formatMedian({ median: 23, median_ci_lower: 13, median_ci_upper: null }))
+      .toBe('median 23.0 mo (95% CI 13.0–NE)')
+  })
+
+  it('keeps the lower limit when the median itself is not reached', () => {
+    expect(formatMedian({ median: null, median_ci_lower: 40, median_ci_upper: null }))
+      .toBe('median not reached (95% CI 40.0–NE)')
+  })
+
+  it('says not reached without inventing an interval', () => {
+    expect(formatMedian({ median: null, median_ci_lower: null, median_ci_upper: null }))
+      .toBe('median not reached')
+    expect(formatMedian({ median: null })).toBe('median not reached')
+  })
+
+  it('omits the CI when the API did not supply one', () => {
+    expect(formatMedian({ median: 8 })).toBe('median 8.0 mo')
+  })
+})
+
+describe('formatRateCI', () => {
+  it('appends the interval when present', () => {
+    expect(formatRateCI({ pct: 50, ci_low: 25.4, ci_high: 74.6 })).toBe('50.0% (95% CI 25.4–74.6)')
+    expect(formatRateCI({ pct: 50, ci_low: null, ci_high: null })).toBe('50.0%')
+    expect(formatRateCI({ pct: 50 })).toBe('50.0%')
   })
 })

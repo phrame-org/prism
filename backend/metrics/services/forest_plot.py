@@ -1,5 +1,5 @@
 """
-Forest plot: per-subgroup OS hazard ratios with 95% CI (Peto method).
+Forest plot: per-subgroup OS hazard ratios with 95% CI (univariate Cox).
 Each row compares a binary split of the cohort on a clinical variable.
 
 Computed for multiple myeloma cohorts (gated in metrics.views), so the splits

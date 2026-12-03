@@ -19,6 +19,8 @@ Clock start is explicitly the first-line treatment start date, surfaced in the
 payload as `clock_start` per the proposal's limitation note.
 """
 
+from metrics.services.stats_utils import rate
+
 CR_OUTCOMES = {"Complete Response", "sCR"}
 LANDMARK_MONTHS = [12, 24, 30, 36]
 _DAYS_PER_MONTH = 30.44
@@ -59,10 +61,11 @@ def compute(qs, landmarks=None):
                 entry["cr_count"] += 1
 
     for entry in results:
-        entry["pct"] = (
-            round(entry["cr_count"] / entry["evaluable"] * 100, 1)
-            if entry["evaluable"]
-            else 0
-        )
+        r = rate(entry["cr_count"], entry["evaluable"])
+        entry["pct"] = r["pct"]
+        # Wilson 95% CI and thin-denominator flag
+        entry["ci_low"] = r["ci_low"]
+        entry["ci_high"] = r["ci_high"]
+        entry["low_n"] = r["low_n"]
 
     return {"clock_start": "first_line_start_date", "landmarks": results}

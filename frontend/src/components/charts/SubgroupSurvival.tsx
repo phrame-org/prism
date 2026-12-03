@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { MetricsResponse } from '../../types'
 import KMGroupChart from './KMGroupChart'
 import LandmarkTable from './LandmarkTable'
+import { HazardRatioTable, PValueBadge } from './kmStats'
 
 interface Props {
   data: NonNullable<MetricsResponse['subgroup_survival']>
@@ -22,22 +23,13 @@ const OUTCOME_CONFIG: { key: OutcomeKey; label: string }[] = [
   { key: 'pfs', label: 'PFS' },
 ]
 
-function PValueBadge({ p }: { p: number | null | undefined }) {
-  if (p == null) return null
-  const label = p < 0.001 ? 'p < 0.001' : p < 0.05 ? `p = ${p.toFixed(3)}` : `p = ${p.toFixed(2)}`
-  return (
-    <span className="inline-flex items-center rounded-full bg-gray-100 border border-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
-      {label}
-    </span>
-  )
-}
-
 export default function SubgroupSurvival({ data }: Props) {
   const [strat,   setStrat]   = useState<StratKey>('by_stage')
   const [outcome, setOutcome] = useState<OutcomeKey>('os')
 
   const lines = data[strat][outcome]
   const pValue = outcome === 'os' ? data[strat].os_p : data[strat].pfs_p
+  const hazardRatios = (outcome === 'os' ? data[strat].os_hr : data[strat].pfs_hr) ?? []
 
   const toggleClass = (active: boolean) =>
     `px-4 py-1.5 text-xs rounded-md font-semibold transition-colors ${
@@ -82,6 +74,11 @@ export default function SubgroupSurvival({ data }: Props) {
       </p>
 
       <LandmarkTable lines={lines} />
+
+      <HazardRatioTable
+        title="Hazard ratios between subgroups"
+        rows={hazardRatios.map((r) => ({ label: `${r.comparison} vs ${r.reference}`, stat: r }))}
+      />
     </div>
   )
 }

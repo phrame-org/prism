@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+
+from django.http import QueryDict
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -20,6 +23,7 @@ from metrics.services import (
     dor,
     forest_plot,
     cohort_characterization,
+    cohort_comparison,
     incidence,
     time_to_treatment,
     disease_state,
@@ -45,6 +49,82 @@ def _is_mm_request(request) -> bool:
 def _is_fl_request(request) -> bool:
     disease = (request.query_params.get("disease") or "").strip().lower()
     return disease in FL_ONLY_DISEASES
+
+
+# Filters that define the population a cohort is drawn from. Everything else
+# narrows the cohort within that population.
+_SCOPE_PARAMS = ("disease", "org")
+
+
+# Filters defined by something that happens after first-line start — the clock
+# start of OS / PFS / EFS. A cohort selected on them either had to survive long
+# enough to qualify (immortal-time bias) or is selected on the endpoint itself,
+# so comparing it with everyone else from baseline measures the selection rule,
+# not survival. The comparison is withheld and the UI says why.
+_POST_BASELINE_PARAMS = {
+    "therapy_lines_min":   "number of therapy lines",
+    "therapy_lines_max":   "number of therapy lines",
+    "second_line_therapy": "second-line therapy",
+    "later_therapy":       "later-line therapy",
+    "first_line_outcome":  "first-line outcome",
+    "second_line_outcome": "second-line outcome",
+    "later_outcome":       "later-line outcome",
+    "refractory_status":   "refractory status",
+    "has_sct":             "stem cell transplant",
+    "mrd_status":          "MRD status",
+}
+
+
+def _post_baseline_filters(request):
+    """Labels of the active filters that are defined after the survival clock starts."""
+    labels = []
+    for key, label in _POST_BASELINE_PARAMS.items():
+        if any(request.query_params.getlist(key)) and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def _population_scope(request, base):
+    """
+    The population the cohort was filtered out of: the org-scoped base with
+    only the disease / org selection applied. Used as the comparator universe
+    for the cohort-vs-rest survival comparison.
+    """
+    params = QueryDict(mutable=True)
+    for key in _SCOPE_PARAMS:
+        values = request.query_params.getlist(key)
+        if values:
+            params.setlist(key, values)
+    return apply_cohort_filters(SimpleNamespace(query_params=params), qs=base)
+
+
+def _survival_vs_rest(request, base, qs, count):
+    """
+    Log-rank / hazard ratio of the cohort against the rest of its disease
+    population. Returns None when there is nothing meaningful to compare with:
+    no disease is selected (the remainder would pool unrelated diseases), or
+    the cohort is the whole population.
+    """
+    disease = (request.query_params.get("disease") or "").strip()
+    if not disease:
+        return None
+    scope = _population_scope(request, base)
+    if scope.count() <= count:
+        return None
+    reference_label = f"Rest of {disease} population"
+    post_baseline = _post_baseline_filters(request)
+    if post_baseline:
+        return {
+            "reference_label": reference_label,
+            "not_comparable": post_baseline,
+            "os": None, "pfs": None, "efs": None,
+        }
+    rest = scope.exclude(pk__in=qs.values("pk"))
+    return {
+        "reference_label": reference_label,
+        "not_comparable": [],
+        **cohort_comparison.compute(qs, rest),
+    }
 
 
 @api_view(["GET"])
@@ -98,5 +178,9 @@ def metrics(request):
         # or the transformation chart can never see them.
         t_qs = apply_cohort_filters(request, include_transformed=True, qs=base)
         payload["transformation"] = transformation.compute(t_qs)
+
+    vs_rest = _survival_vs_rest(request, base, qs, count)
+    if vs_rest:
+        payload["survival_vs_rest"] = vs_rest
 
     return Response(payload)

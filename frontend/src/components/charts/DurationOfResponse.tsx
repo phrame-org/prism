@@ -1,15 +1,6 @@
 import { useState, useMemo } from 'react'
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-} from 'recharts'
 import type { MetricsResponse } from '../../types'
-import { mergeKMCurves } from '../../utils/kmChartUtils'
+import KMGroupChart from './KMGroupChart'
 
 type DORData = NonNullable<MetricsResponse['dor']>
 type LineKey = 'first_line' | 'second_line'
@@ -34,18 +25,8 @@ export default function DurationOfResponse({ data }: Props) {
       active ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
     }`
 
-  const chartData = useMemo(
-    () => (line ? mergeKMCurves([{ key: 'dor', curve: line.curve }]) : []),
-    [line]
-  )
-
-  if (!line || line.n === 0) {
-    return (
-      <div className="flex items-center justify-center h-40 text-gray-400 text-sm">
-        No data available
-      </div>
-    )
-  }
+  const lines  = useMemo(() => (line ? [{ label: config.label, ...line }] : []), [line, config.label])
+  const colors = useMemo(() => [config.color], [config.color])
 
   return (
     <div>
@@ -58,55 +39,16 @@ export default function DurationOfResponse({ data }: Props) {
         ))}
       </div>
 
-      {/* Legend / stats */}
-      <div className="flex items-center gap-2 mb-4">
-        <span className="inline-block w-8 h-0.5" style={{ backgroundColor: config.color }} />
-        <span className="text-xs text-gray-600">
-          <span className="font-semibold">{config.label}</span>
-          {' · n='}{line.n}
-          {line.median != null
-            ? ` · median ${line.median.toFixed(1)} mo`
-            : ' · median NR'}
-        </span>
-      </div>
-
-      <ResponsiveContainer width="100%" height={300}>
-        <LineChart data={chartData} margin={{ top: 4, right: 24, left: 0, bottom: 24 }}>
-          <XAxis
-            dataKey="time"
-            type="number"
-            label={{ value: 'Months from line start (responders)', position: 'insideBottom', offset: -12, fontSize: 11 }}
-            tick={{ fontSize: 11 }}
-            domain={[0, 'auto']}
-          />
-          <YAxis
-            domain={[0, 1]}
-            tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`}
-            tick={{ fontSize: 11 }}
-            label={{ value: 'Probability of ongoing response', angle: -90, position: 'insideLeft', fontSize: 11, offset: 10 }}
-          />
-          <Tooltip
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            formatter={((v: unknown) => [`${(Number(v) * 100).toFixed(1)}%`, config.label]) as any}
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            labelFormatter={((t: number) => `${t} months`) as any}
-            contentStyle={{ fontSize: 12 }}
-          />
-          <ReferenceLine y={0.5} stroke="#9ca3af" strokeDasharray="4 4" />
-          <Line
-            type="stepAfter"
-            dataKey="dor"
-            name="dor"
-            stroke={config.color}
-            strokeWidth={2}
-            dot={false}
-          />
-        </LineChart>
-      </ResponsiveContainer>
+      <KMGroupChart
+        lines={lines}
+        colors={colors}
+        xLabel="Months from line start (responders)"
+        yLabel="Probability of ongoing response"
+      />
 
       <p className="text-xs text-gray-400 mt-2">
         DOR: 1L/2L start → next treatment or death, among responders.
-        Stable disease / progression excluded.
+        Stable disease / progression excluded. Shaded band = 95% CI.
       </p>
     </div>
   )

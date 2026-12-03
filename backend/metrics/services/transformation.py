@@ -16,6 +16,7 @@ post_transformation_outcome (vocabulary titles: Complete Response /
 Partial Response / Stable Disease / Progressive Disease / Deceased / Unknown).
 """
 from metrics.services.km_utils import km_result
+from metrics.services.stats_utils import rate
 
 _DAYS_PER_MONTH = 30.44
 
@@ -135,6 +136,8 @@ def compute(qs):
         "unknown": unknown,
         "transformed_count": len(transformed),
         "transformed_pct": round(len(transformed) / evaluable * 100, 1) if evaluable else 0,
+        # Transformation rate among evaluable patients with Wilson 95% CI
+        "transformed_rate": rate(len(transformed), evaluable),
         "time_to_transformation": time_to_transformation,
         "outcome_distribution": outcome_distribution,
         "os_post_transformation": km_result(times_events),

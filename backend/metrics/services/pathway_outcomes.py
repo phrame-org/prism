@@ -6,7 +6,7 @@ pathway combinations and compute overall survival for each, so two pathways
 Reliable only where each pathway has enough patients — combos below MIN_N are
 dropped, and the UI shows each pathway's n.
 """
-from metrics.services.km_utils import km_result
+from metrics.services.km_utils import km_result, log_rank_p, pairwise_hr
 
 # The deterministic MM demo cohort has 100 patients distributed across many
 # clinically plausible regimens.  Its most common exact 1L -> 2L combination
@@ -64,14 +64,27 @@ def compute(qs):
     # Rank by patient count, keep the top combos with enough patients
     ranked = sorted(combos.items(), key=lambda kv: -len(kv[1]))
     pathways = []
+    labelled = []
     for (first, second), combo_rows in ranked:
         if len(combo_rows) < MIN_N or len(pathways) >= MAX_PATHWAYS:
             continue
         te = [t for t in (_os_times_events(r) for r in combo_rows) if t]
+        label = f"{_short(first)} → {_short(second)}"
+        if any(label == seen for seen, _ in labelled):
+            # Two distinct regimens shortened to the same text — keep them apart
+            label = f"{first} → {second}"
         pathways.append({
-            "label": f"{_short(first)} → {_short(second)}",
+            "label": label,
             "n": len(combo_rows),
             "os": km_result(te),
         })
+        labelled.append((label, te))
 
-    return {"min_n": MIN_N, "pathways": pathways}
+    return {
+        "min_n": MIN_N,
+        "pathways": pathways,
+        # Overall log-rank across the shown pathways, and each pathway's hazard
+        # ratio against the most common one (the first, by patient count).
+        "os_p": log_rank_p([te for _, te in labelled]),
+        "os_hr": pairwise_hr(labelled),
+    }
