@@ -324,26 +324,22 @@ export interface SurvivalLine {
    */
   censor_times?: number[] | null
   max_censor_marks?: number
-  /** Reverse Kaplan-Meier median follow-up in months; null = not estimable. */
+  /**
+   * Reverse Kaplan-Meier median follow-up in months; null = not estimable.
+   * Sent only for curves on the overall-survival clock — on any other endpoint
+   * censoring is not "last known alive" and the statistic would not be follow-up.
+   */
   median_follow_up?: number | null
-  /** Restricted mean survival time over the first `tau` months; null for an empty group. */
-  rmst?: RMST | null
-}
-
-/** Area under the KM curve to `tau` months, with a 95% CI (null = not estimable). */
-export interface RMST {
-  tau: number
-  value: number
-  ci_lower: number | null
-  ci_upper: number | null
 }
 
 /**
- * RMST of the comparison arm minus the reference arm, both to the same `tau`
- * (the shorter of the two arms' follow-up). The CI is null when not estimable.
+ * RMST of the comparison arm minus the reference arm, both to the same `tau`:
+ * the latest time at which each arm still has at least `min_at_risk` patients
+ * at risk. The CI is null unless both arms have an estimable variance.
  */
 export interface RMSTDifference {
   tau: number
+  min_at_risk: number
   comparison: number
   reference: number
   difference: number
@@ -364,24 +360,35 @@ export interface HazardRatio {
   /** Either arm has fewer events than `min_events`. */
   low_events: boolean
   min_events: number
+  /** null when either arm has too few patients to support a horizon. */
   rmst?: RMSTDifference | null
 }
 
 /**
  * A saved cohort tested against the primary cohort (the reference arm) in
  * compare mode. The test is withheld — os / pfs / efs all null — when the two
- * cohorts share patients (`overlap` > 0) or either is selected on a
- * post-baseline filter (`not_comparable` lists them).
+ * cohorts share patients, are different diseases, or either is selected on a
+ * post-baseline filter; see `isTestable`.
  */
 export interface CohortSurvivalComparison {
   /** Series key of the saved cohort: 'saved:<id>'. */
   key: string
   /** Patients who are in both cohorts. */
   overlap: number
-  not_comparable: string[]
+  different_diseases: boolean
+  /** Post-baseline filters on the primary cohort / on this saved cohort. */
+  reference_post_baseline: string[]
+  cohort_post_baseline: string[]
   os:  HazardRatio | null
   pfs: HazardRatio | null
   efs: HazardRatio | null
+}
+
+/** Saved-cohort survival tests for the current selection, by series key. */
+export interface SurvivalTests {
+  /** idle = nothing is being compared; loading also covers "not for the curves on screen". */
+  status: 'idle' | 'loading' | 'error' | 'ready'
+  byKey: Record<string, CohortSurvivalComparison>
 }
 
 export interface HazardRatioRow extends HazardRatio {
@@ -400,6 +407,11 @@ export interface SubgroupStratification {
   pfs_p?: number | null
   os_hr?: HazardRatioRow[]
   pfs_hr?: HazardRatioRow[]
+  /**
+   * What defines the split when that happens after treatment starts (SCT, MRD).
+   * Non-empty means hazard ratios are withheld for immortal-time bias.
+   */
+  not_comparable?: string[]
 }
 
 /** One cohort plotted on the dashboard: the primary cohort or a saved comparison cohort. */
@@ -412,6 +424,8 @@ export interface CohortSeries {
   loading: boolean
   /** Saved cohorts only: survival tests against the primary cohort, once loaded. */
   vsPrimary?: CohortSurvivalComparison | null
+  /** Saved cohorts only: state of the survival-tests request. */
+  testsStatus?: SurvivalTests['status']
 }
 
 export interface SwitchingRow {

@@ -211,7 +211,7 @@ describe('comparisons: hazard ratio and log-rank p', () => {
       />
     )
     expect(screen.getByText('few events')).toBeInTheDocument()
-    expect(screen.getByText(/fewer than 10 events and are unreliable/)).toBeInTheDocument()
+    expect(screen.getByText(/fewer than 10 events; their hazard\s+ratios and RMST differences are unreliable/)).toBeInTheDocument()
     expect(screen.getByText('1.84 (1.12–3.02)')).toBeInTheDocument()   // still shown
   })
 

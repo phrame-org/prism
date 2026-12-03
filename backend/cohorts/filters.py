@@ -1,11 +1,48 @@
 import datetime
+from types import SimpleNamespace
 
 from django.db.models import Q
+from django.http import QueryDict
 from django.utils import timezone
 from cohorts.stage_utils import expand_stage_filter_values
 from patients.models import PatientInfo
 from metrics.services.clinical_filters import HIGH_RISK_CYTO, HAS_SCT, NO_SCT
 from accounts.utils import resolve_org_filter_names
+
+
+def request_from_filters(filters):
+    """
+    Wrap a cohort-filter mapping (a saved cohort's JSON, a request body) in the
+    request shape apply_cohort_filters reads: an object whose `query_params` is
+    a real QueryDict, exactly as the same filters would arrive on a query string.
+
+    Values may be a string, number or boolean, or a list of them. Booleans
+    become "true" / "false", None and "" are dropped (as the client's query
+    builder drops them), and an integral float is written without ".0" so
+    integer filters still parse.
+
+    Raises ValueError for anything else — a nested list or object cannot be a
+    filter value, and must be rejected rather than crash the filter code.
+    """
+    params = QueryDict(mutable=True)
+    for key, value in filters.items():
+        strings = []
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            if item is None or item == "":
+                continue
+            if isinstance(item, bool):
+                strings.append("true" if item else "false")
+            elif isinstance(item, float) and item.is_integer():
+                strings.append(str(int(item)))
+            elif isinstance(item, (str, int, float)):
+                strings.append(str(item))
+            else:
+                raise ValueError(
+                    f"Filter '{key}' must be a string, number or boolean, or a list of them."
+                )
+        if strings:
+            params.setlist(str(key), strings)
+    return SimpleNamespace(query_params=params)
 
 
 def apply_cohort_filters(request, include_transformed=False, qs=None, funnel=None) -> "QuerySet[PatientInfo]":

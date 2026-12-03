@@ -53,7 +53,7 @@ Switch with `/model claude-opus-4-8` or toggle `/fast`.
 | TTNT service | `backend/metrics/services/ttnt.py` |
 | Treatment switching | `backend/metrics/services/switching.py` |
 | Staging/aggregates | `backend/metrics/services/staging.py` |
-| Metrics API view | `backend/metrics/views.py` — `metrics()` endpoint, `compare_cohorts()` (saved-cohort survival tests) |
+| Metrics API view | `backend/metrics/views.py` — `metrics()` endpoint |
 | Cohort API | `backend/cohorts/views.py`, `backend/cohorts/saved_views.py` |
 | Auth | `backend/accounts/` — Identity model, JWT views |
 | TypeScript types | `frontend/src/types/index.ts` — `MetricsResponse`, `SurvivalLine`, etc. |
@@ -222,12 +222,6 @@ standard_risk = tested.exclude(HIGH_RISK_CYTO)
 - Thresholds are settings, not literals: `KM_MIN_EVENTS` (default 10) and `RATE_MIN_N` (default 10).
 
 **KM at_risk convention**: `at_risk` in each output point records the count **before** events at that time step, per KM convention. The `at_risk > 0` guard prevents division by zero.
-
-**Censoring marks**: `km_result` returns `censor_times` (distinct, 0.1-month precision) only up to `settings.KM_MAX_CENSOR_MARKS` (default 100) per curve; above that it returns `None` and `KMGroupChart` draws no marks on *any* curve of that chart and says why. Never thin the marks or draw them on some curves only — both misstate where censoring happened.
-
-**RMST always carries its horizon**: `rmst_result` uses the curve's last observed time as tau; `rmst_difference` uses the smaller of the two arms' last observed times so neither curve is extrapolated. Any UI showing an RMST or RMST difference must print tau next to it.
-
-**Two-sample tests need disjoint groups**: log-rank / Cox / RMST difference assume the two arms share no patients. Subgroup splits are disjoint by construction; arbitrary cohorts (saved cohorts in compare mode) are not — check overlap by primary key first and withhold the test when it is non-zero (`compare_cohorts` in `backend/metrics/views.py`). The post-baseline (immortal-time) guard in `_POST_BASELINE_PARAMS` applies to every from-baseline comparison.
 
 ---
 

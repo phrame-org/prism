@@ -62,7 +62,7 @@ export default function Pod24({ data }: Props) {
         </ThinDataWarning>
       )}
 
-      <KMGroupChart lines={data.os} xLabel="Months from 24-month landmark" />
+      <KMGroupChart lines={data.os} xLabel="Months from 24-month landmark" followUpFrom="from the landmark" />
 
       <HazardRatioTable
         title="Overall survival from the landmark"

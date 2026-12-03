@@ -287,3 +287,55 @@ def test_subgroup_lines_carry_uncertainty_fields():
     assert line["low_events"] is True          # 4 patients, nobody died
     assert line["at_risk_monthly"][0] == 4
     assert "median_ci_lower" in line and "median_ci_upper" in line
+
+
+# ---------------------------------------------------------------------------
+# Splits defined after treatment start: no hazard ratios (immortal-time bias)
+# ---------------------------------------------------------------------------
+
+def _two_group_qs():
+    """Two groups on every split, each with overlapping deaths — hazard ratios
+    are computable on all four stratifications."""
+    rows = []
+    groups = (
+        ("ISS Stage I", "t(11;14)", "None", "MRD Negative",
+         [D(2024 + i // 4, 1 + i % 12, 1) for i in range(12)]),
+        ("ISS Stage III", "del(17p)", "Autologous SCT", "MRD Positive",
+         [D(2016 + i, 6, 1) for i in range(12)]),
+    )
+    for stage, cyto, sct, mrd, deaths in groups:
+        for death in deaths:
+            row = _os_row(D(2015, 1, 1), death=death)
+            row.update(stage=stage, cytogenic_markers=cyto,
+                       stem_cell_transplant_history=sct, mrd_status=mrd)
+            rows.append(row)
+    return _FakeQS(rows)
+
+
+def test_post_baseline_splits_report_no_hazard_ratios_and_say_why():
+    """SCT and MRD status are established after first-line start: patients had
+    to survive long enough to be classified, so a hazard ratio from first-line
+    start would be biased. The curves and the overall p-value stay."""
+    result = compute(_two_group_qs())
+
+    assert result["by_mrd"]["not_comparable"] == ["MRD status"]
+    assert result["by_mrd"]["os_hr"] == [] and result["by_mrd"]["pfs_hr"] == []
+    assert len(result["by_mrd"]["os"]) == 2            # both curves still drawn
+    assert result["by_mrd"]["os_p"] is not None        # p-value badge unchanged
+
+    assert result["by_sct"]["not_comparable"] == ["stem cell transplant"]
+    assert result["by_sct"]["os_hr"] == [] and result["by_sct"]["pfs_hr"] == []
+
+
+def test_baseline_splits_keep_their_hazard_ratios():
+    result = compute(_two_group_qs())
+    assert result["by_stage"]["not_comparable"] == []
+    assert len(result["by_stage"]["os_hr"]) == 1 and len(result["by_stage"]["pfs_hr"]) == 1
+    assert result["by_stage"]["os_hr"][0]["rmst"] is not None
+    assert result["by_cytogenetics"]["not_comparable"] == []
+
+
+def test_median_follow_up_is_reported_on_os_lines_only():
+    by_stage = compute(_two_group_qs())["by_stage"]
+    assert all("median_follow_up" in line for line in by_stage["os"])
+    assert all("median_follow_up" not in line for line in by_stage["pfs"])

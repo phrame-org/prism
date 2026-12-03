@@ -50,6 +50,7 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
   const minEvents = rows.find((r) => r.stat)?.stat?.min_events
   // The column appears only when the API supplied the statistic for some row.
   const showRmst = rows.some((r) => r.stat?.rmst)
+  const minAtRisk = rows.find((r) => r.stat?.rmst)?.stat?.rmst?.min_at_risk
 
   return (
     <div className="mt-4">
@@ -96,7 +97,11 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
                             {formatRMSTDifference(stat.rmst)}
                             <span className="ml-1.5 text-gray-500">τ = {stat.rmst.tau.toFixed(1)} mo</span>
                           </>
-                        ) : <span className="text-gray-400">—</span>}
+                        ) : (
+                          <span className="text-gray-400" title="A group has too few patients to support a horizon">
+                            not estimable
+                          </span>
+                        )}
                       </td>
                     )}
                   </>
@@ -116,10 +121,12 @@ export function HazardRatioTable({ title, rows, armsLabel = 'comparison / refere
         {showRmst && (
           <> RMST difference: mean time without the event over the first τ months, comparison minus
           reference (the area between the two curves); positive means longer than the reference.
-          τ is the shorter of the two groups’ follow-up, so neither curve is extrapolated.</>
+          τ is the latest time at which both groups still have at least {minAtRisk ?? 'the minimum number of'} patients
+          at risk, so it differs between rows. No interval is given when a group has no events before τ.</>
         )}
         {anyThin && minEvents != null && (
-          <> Rows marked “few events” have an arm with fewer than {minEvents} events and are unreliable.</>
+          <> Rows marked “few events” have an arm with fewer than {minEvents} events; their hazard
+          ratios and RMST differences are unreliable.</>
         )}
       </p>
     </div>

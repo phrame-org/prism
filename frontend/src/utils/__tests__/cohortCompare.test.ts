@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { buildSeries, COHORT_COLORS, MAX_SERIES, mergeCategorySeries, pctOf, savedKey, seriesKey } from '../cohortCompare'
-import type { MetricsResponse } from '../../types'
+import {
+  buildSeries, COHORT_COLORS, MAX_SERIES, mergeCategorySeries, pctOf, savedKey, seriesKey, testsForCurves,
+} from '../cohortCompare'
+import type { CohortFilters, CohortSurvivalComparison, MetricsResponse, SurvivalTests } from '../../types'
 
 const m = (count: number) => ({ cohort: { count } }) as unknown as MetricsResponse
+const test = (key: string): CohortSurvivalComparison => ({
+  key, overlap: 0, different_diseases: false, reference_post_baseline: [], cohort_post_baseline: [],
+  os: null, pfs: null, efs: null,
+})
 
 describe('buildSeries', () => {
   it('puts the primary cohort first with the first color', () => {
@@ -22,16 +28,51 @@ describe('buildSeries', () => {
   })
 
   it('attaches each saved cohort’s survival test by series key, never to the primary', () => {
-    const test = { key: 'saved:7', overlap: 3, not_comparable: [], os: null, pfs: null, efs: null }
     const s = buildSeries(
       { label: 'p', metrics: m(10) },
       [{ id: 7, label: 'a', metrics: m(5) }, { id: 8, label: 'b', metrics: m(5) }],
-      { 'saved:7': test, primary: { ...test, key: 'primary' } },
+      { status: 'ready', byKey: { 'saved:7': test('saved:7'), primary: test('primary') } },
     )
     expect(s[0].vsPrimary).toBeUndefined()
-    expect(s[1].vsPrimary).toBe(test)
-    expect(s[2].vsPrimary).toBeNull()          // not loaded yet
+    expect(s[0].testsStatus).toBeUndefined()
+    expect(s[1].vsPrimary).toEqual(test('saved:7'))
+    expect(s[2].vsPrimary).toBeNull()
+    expect(s.slice(1).map(x => x.testsStatus)).toEqual(['ready', 'ready'])
     expect(savedKey(7)).toBe('saved:7')
+  })
+
+  it('carries the request state so a failure can be shown', () => {
+    const s = buildSeries({ label: 'p', metrics: null }, [{ id: 7, label: 'a', metrics: null }], { status: 'error', byKey: {} })
+    expect(s[1].testsStatus).toBe('error')
+    expect(buildSeries({ label: 'p', metrics: null }, [{ id: 7, label: 'a', metrics: null }])[1].testsStatus).toBe('idle')
+  })
+})
+
+describe('testsForCurves — a test never sits under curves it does not describe', () => {
+  const ready: SurvivalTests = { status: 'ready', byKey: { 'saved:7': test('saved:7') } }
+  const filters: CohortFilters = { disease: 'Multiple Myeloma', stage: ['ISS Stage I'] }
+
+  it('passes the tests through when the primary metrics were fetched with the current filters', () => {
+    expect(testsForCurves(ready, filters, filters)).toBe(ready)
+    expect(testsForCurves(ready, { ...filters }, filters)).toBe(ready)     // equal by value
+  })
+
+  it('holds them back while the primary curve is still for the previous filters', () => {
+    const held = testsForCurves(ready, filters, { ...filters, stage: ['ISS Stage III'] })
+    expect(held).toEqual({ status: 'loading', byKey: {} })
+  })
+
+  it('holds them back before any metrics have loaded', () => {
+    expect(testsForCurves(ready, null, filters).status).toBe('loading')
+  })
+
+  it('holds back an error too — it would describe the wrong curves just the same', () => {
+    expect(testsForCurves({ status: 'error', byKey: {} }, filters, { ...filters, age_min: 60 }).status).toBe('loading')
+    expect(testsForCurves({ status: 'error', byKey: {} }, filters, filters).status).toBe('error')
+  })
+
+  it('leaves idle alone when nothing is being compared', () => {
+    expect(testsForCurves({ status: 'idle', byKey: {} }, null, filters).status).toBe('idle')
   })
 })
 

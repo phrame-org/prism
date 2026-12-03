@@ -151,16 +151,41 @@ def median_follow_up(times_events):
     followed had none of them had the event — unlike the median of observed
     times, it is not dragged down by early events.
 
-    Returns None when the reversed curve never reaches 50% — too few patients
-    are censored for the median to be estimable (always the case when every
-    patient had the event).
+    Only meaningful on the overall-survival clock, where censoring means "last
+    known alive". On an endpoint that censors for another reason (EFS at the
+    end of first line, DOR and TTNT at the next line) the same arithmetic
+    measures that reason, not follow-up — so km_result reports it only when
+    the caller opts in.
+
+    Returns None when fewer than min_events() patients are censored (one or
+    two censored patients would otherwise set the "median" on their own), or
+    when the reversed curve never reaches 50%.
     """
+    censored = sum(1 for _, event in times_events if not event)
+    if censored < min_events():
+        return None
     return km_median(km_curve([(t, not event) for t, event in times_events]))
 
 
 def last_observed_time(times_events):
     """Largest observed time (event or censored) at display precision."""
     return max(round(t, 1) for t, _ in times_events)
+
+
+def supported_horizon(times_events, min_at_risk=None):
+    """
+    Latest time (display precision) at which at least `min_at_risk` patients
+    are still at risk — the horizon up to which the Kaplan-Meier curve rests
+    on more than a handful of patients. min_at_risk defaults to min_events().
+    Returns None when the group has fewer patients than that.
+
+    Used as the RMST truncation time instead of the last observed time, which
+    a single long-followed patient can move by years.
+    """
+    k = min_events() if min_at_risk is None else min_at_risk
+    if len(times_events) < k:
+        return None
+    return sorted(round(t, 1) for t, _ in times_events)[-k]
 
 
 def rmst(times_events, tau):
@@ -203,63 +228,52 @@ def rmst(times_events, tau):
     return area, variance
 
 
-def rmst_result(times_events, tau=None):
-    """
-    RMST with a 95% Wald CI for display: {tau, value, ci_lower, ci_upper}.
-    tau defaults to the group's last observed time — the longest horizon the
-    data can support without extrapolating. The CI is None when the variance
-    is not estimable (no event before tau, or a single patient).
-    Returns None for an empty group.
-    """
-    if not times_events:
-        return None
-    if tau is None:
-        tau = last_observed_time(times_events)
-    estimate = rmst(times_events, tau)
-    if estimate is None:
-        return None
-    mean, variance = estimate
-    half = _Z95 * math.sqrt(variance)
-    return {
-        "tau":      tau,
-        "value":    round(mean, 2),
-        "ci_lower": round(max(0.0, mean - half), 2) if variance > 0 else None,
-        "ci_upper": round(min(tau, mean + half), 2) if variance > 0 else None,
-    }
-
-
 def rmst_difference(te_comp, te_ref):
     """
     Difference in restricted mean survival time, te_comp minus te_ref, with a
-    95% Wald CI (variances of the two independent arms add).
+    95% Wald CI (variances of the two independent arms add). A positive
+    difference means te_comp spent longer event-free over the first tau months.
 
-    tau is the smaller of the two arms' last observed times: the longest
-    horizon over which both curves are defined, so neither arm is extrapolated
-    (the survRM2 default). A positive difference means te_comp spent longer
-    event-free over the first tau months.
-    Returns None when either arm is empty; the CI is None when neither arm has
-    an event before tau.
+    tau is the latest time at which BOTH arms still have at least min_events()
+    patients at risk: the smaller of the two arms' supported horizons. Both
+    curves are therefore defined and reasonably supported all the way to tau,
+    and one patient with unusually long follow-up cannot stretch the horizon.
+
+    Returns None when either arm has fewer than min_events() patients (no
+    supported horizon). The CI is None unless both arms have an estimable
+    variance — an arm with no event before tau contributes zero to the
+    plug-in variance, and an interval built from the other arm alone would
+    understate the uncertainty.
     """
-    if not te_comp or not te_ref:
+    k = min_events()
+    horizon_comp, horizon_ref = supported_horizon(te_comp, k), supported_horizon(te_ref, k)
+    if horizon_comp is None or horizon_ref is None:
         return None
-    tau = min(last_observed_time(te_comp), last_observed_time(te_ref))
+    tau = min(horizon_comp, horizon_ref)
     comp, ref = rmst(te_comp, tau), rmst(te_ref, tau)
     if comp is None or ref is None:
         return None
-    diff     = comp[0] - ref[0]
-    variance = comp[1] + ref[1]
-    half     = _Z95 * math.sqrt(variance)
+    diff      = comp[0] - ref[0]
+    estimable = comp[1] > 0 and ref[1] > 0
+    half      = _Z95 * math.sqrt(comp[1] + ref[1])
     return {
-        "tau":        tau,
-        "comparison": round(comp[0], 2),
-        "reference":  round(ref[0], 2),
-        "difference": round(diff, 2),
-        "ci_low":     round(diff - half, 2) if variance > 0 else None,
-        "ci_high":    round(diff + half, 2) if variance > 0 else None,
+        "tau":         tau,
+        "min_at_risk": k,
+        "comparison":  round(comp[0], 2),
+        "reference":   round(ref[0], 2),
+        "difference":  round(diff, 2),
+        "ci_low":      round(diff - half, 2) if estimable else None,
+        "ci_high":     round(diff + half, 2) if estimable else None,
     }
 
 
-def km_result(times_events):
+def km_result(times_events, follow_up=False):
+    """
+    Curve plus the statistics every KM chart shows with it.
+
+    follow_up: also report `median_follow_up` (reverse Kaplan-Meier). Pass
+    True only for curves on the overall-survival clock — see median_follow_up.
+    """
     curve = km_curve(times_events)
     n = len(times_events)
     events = sum(1 for _, event in times_events if event)
@@ -267,7 +281,7 @@ def km_result(times_events):
     threshold = min_events()
     marks = censor_times(times_events)
     marks_limit = max_censor_marks()
-    return {
+    result = {
         "curve": curve,
         "n": n,
         "events": events,
@@ -282,9 +296,10 @@ def km_result(times_events):
         # has more distinct censoring times than the chart can show legibly.
         "censor_times": marks if len(marks) <= marks_limit else None,
         "max_censor_marks": marks_limit,
-        "median_follow_up": median_follow_up(times_events),
-        "rmst": rmst_result(times_events),
     }
+    if follow_up:
+        result["median_follow_up"] = median_follow_up(times_events)
+    return result
 
 
 def _risk_tables(groups):

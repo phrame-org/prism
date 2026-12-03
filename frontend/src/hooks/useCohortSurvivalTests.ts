@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react'
 import { fetchCohortSurvivalComparison } from '../api/client'
-import type { CohortFilters, CohortSurvivalComparison, SavedCohort } from '../types'
+import type { CohortFilters, CohortSurvivalComparison, SavedCohort, SurvivalTests } from '../types'
 import { savedKey } from '../utils/cohortCompare'
 
-type State = { requestKey: string; byKey: Record<string, CohortSurvivalComparison> }
+type Settled = {
+  requestKey: string
+  status: 'ready' | 'error'
+  byKey: Record<string, CohortSurvivalComparison>
+}
 
 const NONE: Record<string, CohortSurvivalComparison> = {}
 
@@ -13,19 +17,20 @@ const NONE: Record<string, CohortSurvivalComparison> = {}
  * re-issued (debounced, like the metrics fetch) whenever the primary filters
  * or the selection change.
  *
- * Results are only returned for the exact filters they were computed from: a
- * test must never sit under curves it does not describe, so while a request
- * is in flight — or if it fails — the result is empty and no table is shown.
+ * `status` tells the three non-ready cases apart: `idle` (nothing compared),
+ * `loading` (request pending — including the moment the inputs change, so a
+ * result is never returned for filters it was not computed from), and `error`
+ * (the request failed; the UI must say so rather than show nothing).
  */
 export function useCohortSurvivalTests(
   primaryFilters: CohortFilters,
   cohorts: SavedCohort[],
   debounceMs = 400,
-): Record<string, CohortSurvivalComparison> {
+): SurvivalTests {
   const requestKey = cohorts.length === 0
     ? ''
     : JSON.stringify([primaryFilters, cohorts.map(c => [c.id, c.filters])])
-  const [state, setState] = useState<State>({ requestKey: '', byKey: NONE })
+  const [settled, setSettled] = useState<Settled>({ requestKey: '', status: 'ready', byKey: NONE })
 
   useEffect(() => {
     if (!requestKey) return
@@ -36,10 +41,11 @@ export function useCohortSurvivalTests(
         cohorts.map(c => ({ key: savedKey(c.id), filters: c.filters })),
       )
         .then(comparisons => {
-          if (!cancelled) setState({ requestKey, byKey: Object.fromEntries(comparisons.map(c => [c.key, c])) })
+          if (cancelled) return
+          setSettled({ requestKey, status: 'ready', byKey: Object.fromEntries(comparisons.map(c => [c.key, c])) })
         })
         .catch(() => {
-          if (!cancelled) setState({ requestKey, byKey: NONE })
+          if (!cancelled) setSettled({ requestKey, status: 'error', byKey: NONE })
         })
     }, debounceMs)
     return () => {
@@ -50,5 +56,7 @@ export function useCohortSurvivalTests(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey, debounceMs])
 
-  return state.requestKey === requestKey ? state.byKey : NONE
+  if (!requestKey) return { status: 'idle', byKey: NONE }
+  if (settled.requestKey !== requestKey) return { status: 'loading', byKey: NONE }
+  return { status: settled.status, byKey: settled.byKey }
 }

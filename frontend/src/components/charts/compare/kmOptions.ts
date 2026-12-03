@@ -7,7 +7,7 @@ export const SURVIVAL_OPTIONS: KMOption[] = [
 ]
 
 export const LANDMARK_OPTIONS: KMOption[] = [
-  { key: 'landmark', label: 'Landmark OS', pick: m => m.landmark_survival },
+  { key: 'landmark', label: 'Landmark OS', pick: m => m.landmark_survival, followUpFrom: 'from the landmark' },
 ]
 
 export const DOR_OPTIONS: KMOption[] = [

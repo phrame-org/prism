@@ -12,7 +12,7 @@ from metrics.services.km_utils import (
     pairwise_hr,
     rmst,
     rmst_difference,
-    rmst_result,
+    supported_horizon,
 )
 
 
@@ -424,7 +424,7 @@ def test_median_follow_up_matches_hand_and_scipy_reverse_km():
     and * 4/5 = 0.431 at t = 25, so the median follow-up is 25 weeks.
     """
     assert median_follow_up(_SIX_MP) == 25.0
-    assert km_result(_SIX_MP)["median_follow_up"] == 25.0
+    assert km_result(_SIX_MP, follow_up=True)["median_follow_up"] == 25.0
 
     reversed_km = _scipy_km([(t, not ev) for t, ev in _SIX_MP])
     assert next(t for t, s in reversed_km if s <= 0.5) == 25.0
@@ -432,6 +432,15 @@ def test_median_follow_up_matches_hand_and_scipy_reverse_km():
     for t, s in reversed_km:
         if t in ours:
             assert ours[t] == pytest.approx(s, abs=1e-4)
+
+
+def test_median_follow_up_is_reported_only_when_the_caller_opts_in():
+    """Reverse KM is follow-up only on the overall-survival clock. On EFS it
+    would be first-line duration, on DOR / TTNT time to the next line — so a
+    curve gets the field only when its service asks for it."""
+    assert "median_follow_up" not in km_result(_SIX_MP)
+    assert "median_follow_up" not in km_result([])
+    assert km_result([], follow_up=True)["median_follow_up"] is None
 
 
 def test_median_follow_up_exceeds_median_observed_time_when_events_come_early():
@@ -442,16 +451,33 @@ def test_median_follow_up_exceeds_median_observed_time_when_events_come_early():
     assert median_follow_up(te) == 35.0
 
 
-def test_median_follow_up_not_estimable_without_enough_censoring():
+def test_median_follow_up_needs_enough_censored_patients(settings):
+    """Regression: 20 deaths and one patient censored at 40 months used to
+    report 'median follow-up 40.0 mo' — one patient's follow-up, not a median."""
+    te = [(float(t), True) for t in range(1, 21)] + [(40.0, False)]
+    assert median_follow_up(te) is None
+    assert km_result(te, follow_up=True)["median_follow_up"] is None
+
+    # 12 patients are censored in the 6-MP arm: enough at the default of 10 ...
+    assert median_follow_up(_SIX_MP) == 25.0
+    settings.KM_MIN_EVENTS = 13
+    assert median_follow_up(_SIX_MP) is None          # ... not at 13
+
+    # The guard is what withheld the one-patient value, not the arithmetic
+    settings.KM_MIN_EVENTS = 1
+    assert median_follow_up(te) == 40.0
+
+
+def test_median_follow_up_not_estimable_cases():
     assert median_follow_up(_PLACEBO) is None                 # everyone had the event
     assert median_follow_up([]) is None
-    # One censored patient early, everyone else has the event later: the
-    # reversed curve never falls to 50%.
-    assert median_follow_up([(2.0, False)] + [(float(t), True) for t in range(5, 15)]) is None
+    # Ten censored early, forty events later: the reversed curve never falls to 50%.
+    te = [(1.0 + i / 10, False) for i in range(10)] + [(float(t), True) for t in range(5, 45)]
+    assert median_follow_up(te) is None
 
 
 def test_median_follow_up_all_censored_is_the_median_of_observed_times():
-    assert median_follow_up([(6.0, False), (12.0, False), (24.0, False)]) == 12.0
+    assert median_follow_up([(float(t), False) for t in range(1, 13)]) == 6.0
 
 
 # ---------------------------------------------------------------------------
@@ -495,7 +521,8 @@ def test_rmst_with_censoring_matches_hand_and_scipy_calculation():
     mean, variance = rmst(_SIX_MP, 35.0)
     assert round(mean, 2) == 23.29
     assert round(variance ** 0.5, 2) == 2.83
-    for te, tau in ((_SIX_MP, 35.0), (_SIX_MP, 23.0), (_SIX_MP, 12.5), (_PLACEBO, 10.0)):
+    for te, tau in ((_SIX_MP, 35.0), (_SIX_MP, 23.0), (_SIX_MP, 12.5), (_SIX_MP, 8.0),
+                    (_PLACEBO, 10.0), (_PLACEBO, 8.0)):
         assert rmst(te, tau)[0] == pytest.approx(_scipy_rmst(te, tau))
 
 
@@ -514,32 +541,11 @@ def test_rmst_standard_error_agrees_with_the_bootstrap():
     assert rmst(_SIX_MP, tau)[1] ** 0.5 == pytest.approx(bootstrap_se, rel=0.05)
 
 
-def test_rmst_result_defaults_tau_to_last_observed_time():
-    assert km_result(_SIX_MP)["rmst"] == {
-        "tau": 35.0, "value": 23.29, "ci_lower": 17.75, "ci_upper": 28.83,
-    }
-    assert km_result(_PLACEBO)["rmst"] == {
-        "tau": 23.0, "value": 8.67, "ci_lower": 5.97, "ci_upper": 11.37,
-    }
-
-
-def test_rmst_ci_stays_within_zero_and_tau():
-    te = [(1.0, True), (2.0, True), (30.0, False)]
-    result = rmst_result(te)
-    assert 0 <= result["ci_lower"] <= result["value"] <= result["ci_upper"] <= result["tau"]
-
-
-def test_rmst_with_no_events_is_tau_with_no_interval():
-    """Nobody had the event: the mean is the whole window, but its variance is
-    not estimable — report no CI rather than a zero-width one."""
-    result = rmst_result([(6.0, False), (12.0, False), (24.0, False)])
-    assert result == {"tau": 24.0, "value": 24.0, "ci_lower": None, "ci_upper": None}
-
-
-def test_rmst_single_patient_and_empty_cohort():
-    assert rmst_result([(12.0, True)]) == {"tau": 12.0, "value": 12.0, "ci_lower": None, "ci_upper": None}
-    assert rmst_result([]) is None
-    assert km_result([])["rmst"] is None
+def test_rmst_with_no_events_has_zero_plug_in_variance():
+    """Nobody had the event before tau: the mean is the whole window and the
+    plug-in variance is 0 — which callers must read as 'not estimable'."""
+    assert rmst([(6.0, False), (12.0, False), (24.0, False)], 24.0) == (24.0, 0.0)
+    assert rmst([(12.0, True)], 12.0) == (12.0, 0.0)          # single patient
 
 
 def test_rmst_refuses_to_extrapolate_past_follow_up():
@@ -548,11 +554,89 @@ def test_rmst_refuses_to_extrapolate_past_follow_up():
     assert rmst([], 12.0) is None
 
 
-def test_rmst_difference_uses_the_shorter_arm_as_the_horizon():
-    """6-MP follows patients to 35 weeks, placebo to 23: tau is 23, so the
-    6-MP curve is not credited with time the placebo arm was never observed for."""
+def test_per_curve_rmst_is_not_reported():
+    """Each curve would carry its own horizon, putting non-comparable numbers
+    side by side in a legend. RMST is reported only as a difference, where the
+    horizon is common to both arms by construction."""
+    assert "rmst" not in km_result(_SIX_MP)
+    assert "rmst" not in km_result(_SIX_MP, follow_up=True)
+
+
+# --- supported horizon -------------------------------------------------------
+
+def _at_risk(times_events, t):
+    return sum(1 for time, _ in times_events if round(time, 1) >= t)
+
+
+def test_supported_horizon_is_the_last_time_with_enough_patients_at_risk():
+    assert supported_horizon(_SIX_MP) == 17.0
+    assert _at_risk(_SIX_MP, 17.0) == 10 and _at_risk(_SIX_MP, 19.0) == 9
+    assert supported_horizon(_PLACEBO) == 8.0
+    assert _at_risk(_PLACEBO, 8.0) == 12 and _at_risk(_PLACEBO, 11.0) == 8   # ties at 8
+
+    assert supported_horizon(_SIX_MP, min_at_risk=1) == 35.0                  # last observed time
+    assert supported_horizon(_SIX_MP, min_at_risk=21) == 6.0
+
+
+def test_supported_horizon_follows_the_configured_threshold(settings):
+    settings.KM_MIN_EVENTS = 5
+    assert supported_horizon(_SIX_MP) == 25.0
+    assert _at_risk(_SIX_MP, 25.0) == 5
+
+
+def test_supported_horizon_none_for_a_group_smaller_than_the_threshold():
+    assert supported_horizon(_SIX_MP[:9]) is None
+    assert supported_horizon([]) is None
+    assert supported_horizon(_SIX_MP[:10]) is not None
+
+
+def _mostly_short_follow_up(outlier_time):
+    """49 patients observed within 24 months plus one censored at `outlier_time`."""
+    te = [(0.5 * i, i % 3 == 0) for i in range(1, 49)] + [(24.0, False)]
+    return te + [(outlier_time, False)]
+
+
+def test_one_long_followed_patient_does_not_set_the_horizon():
+    """Regression: with tau at the last observed time, moving one censored
+    patient from 120 to 25 months changed the RMST from 55.9 to 18.4."""
+    late, near = _mostly_short_follow_up(120.0), _mostly_short_follow_up(25.0)
+    assert supported_horizon(late) == supported_horizon(near) == 20.5
+    assert _at_risk(late, 20.5) == 10
+
+    reference = [(float(t), t % 2 == 0) for t in range(1, 121)]
+    with_late, with_near = rmst_difference(late, reference), rmst_difference(near, reference)
+    assert with_late == with_near
+    assert with_late["tau"] == 20.5
+    # ... and the estimate is the area to 20.5 months, nowhere near 55.9
+    assert with_late["comparison"] == round(_scipy_rmst(late, 20.5), 2) < 20.5
+
+
+# --- RMST difference ---------------------------------------------------------
+
+def test_rmst_difference_horizon_is_where_both_arms_still_have_patients_at_risk():
+    """
+    6-MP has >= 10 at risk until week 17, placebo until week 8: tau = 8.
+    By hand: 6-MP 6 + 0.857 + 0.807 = 7.66; placebo (no censoring)
+    1 + (19 + 17 + 16 + 14 + 3 * 12) / 21 = 5.86.
+    """
     diff = rmst_difference(_SIX_MP, _PLACEBO)
-    assert diff["tau"] == 23.0
+    assert diff["tau"] == 8.0
+    assert diff["min_at_risk"] == 10
+    assert diff["comparison"] == round(_scipy_rmst(_SIX_MP, 8.0), 2) == 7.66
+    assert diff["reference"] == round(_scipy_rmst(_PLACEBO, 8.0), 2) == 5.86
+    assert diff["difference"] == 1.81
+    exact = rmst(_SIX_MP, 8.0)[0] - rmst(_PLACEBO, 8.0)[0]
+    half = 1.96 * (rmst(_SIX_MP, 8.0)[1] + rmst(_PLACEBO, 8.0)[1]) ** 0.5
+    assert (diff["ci_low"], diff["ci_high"]) == (round(exact - half, 2), round(exact + half, 2))
+    assert diff["ci_low"] > 0                      # 6-MP ahead even over 8 weeks
+
+
+def test_rmst_difference_over_the_full_follow_up_matches_the_reference_values(settings):
+    """With a threshold of 1 the horizon is the shorter arm's last observed
+    time (23): 17.91 - 8.67, both arms checked against scipy / published R."""
+    settings.KM_MIN_EVENTS = 1
+    diff = rmst_difference(_SIX_MP, _PLACEBO)
+    assert diff["tau"] == 23.0 and diff["min_at_risk"] == 1
     assert diff["comparison"] == round(_scipy_rmst(_SIX_MP, 23.0), 2) == 17.91
     assert diff["reference"] == 8.67
     assert diff["difference"] == 9.24
@@ -575,21 +659,47 @@ def test_rmst_difference_of_identical_arms_is_zero_and_ci_spans_it():
     assert diff["ci_low"] < 0 < diff["ci_high"]
 
 
-def test_rmst_difference_not_computable_cases():
-    assert rmst_difference([], _PLACEBO) is None
-    assert rmst_difference(_SIX_MP, []) is None
-    censored = [(6.0, False), (12.0, False)]
-    assert rmst_difference(censored, censored) == {
-        "tau": 12.0, "comparison": 12.0, "reference": 12.0,
-        "difference": 0.0, "ci_low": None, "ci_high": None,
-    }
+def test_rmst_difference_not_reported_for_an_arm_too_small_to_support_a_horizon():
+    """Regression: one patient against 300 printed '+0.19 mo (0.10 to 0.28)' —
+    a confident interval from an arm that contributed no variance at all."""
+    import random
+    rng = random.Random(7)
+    many = [(rng.uniform(1, 60), rng.random() < 0.5) for _ in range(300)]
+    assert rmst_difference([(30.0, False)], many) is None
+    assert rmst_difference(many, [(30.0, True)]) is None
+    assert rmst_difference(_SIX_MP[:9], many) is None            # 9 patients < 10
+    assert rmst_difference([], many) is None
+    assert rmst_difference(many, []) is None
+
+
+def test_rmst_difference_gives_no_interval_unless_both_arms_have_variance():
+    """An arm with no event before tau adds zero to the plug-in variance; the
+    interval would then describe the other arm's uncertainty only."""
+    event_free = [(float(t), False) for t in range(20, 32)]       # 12 patients, no events
+    diff = rmst_difference(event_free, _SIX_MP)
+    assert diff["tau"] == 17.0
+    assert diff["comparison"] == 17.0                             # the whole window
+    assert diff["difference"] == round(17.0 - _scipy_rmst(_SIX_MP, 17.0), 2)
+    assert diff["ci_low"] is None and diff["ci_high"] is None
+
+    reverse = rmst_difference(_SIX_MP, event_free)
+    assert reverse["ci_low"] is None and reverse["ci_high"] is None
+    both_event_free = rmst_difference(event_free, list(event_free))
+    assert both_event_free["difference"] == 0 and both_event_free["ci_low"] is None
 
 
 def test_km_comparison_carries_the_rmst_difference():
     cmp = km_comparison(_SIX_MP, _PLACEBO)
     assert cmp["rmst"] == rmst_difference(_SIX_MP, _PLACEBO)
     rows = pairwise_hr([("Placebo", _PLACEBO), ("6-MP", _SIX_MP)])
-    assert rows[0]["rmst"]["difference"] == 9.24
+    assert rows[0]["rmst"]["difference"] == 1.81
+
+
+def test_km_comparison_keeps_the_hazard_ratio_when_rmst_has_no_horizon():
+    small = _SIX_MP[:9]                                           # 9 patients, 4 events
+    cmp = km_comparison(small, _PLACEBO)
+    assert cmp is not None and cmp["hr"] < 1
+    assert cmp["rmst"] is None
 
 
 def test_km_curve_is_unchanged_by_the_shared_life_table():

@@ -24,6 +24,11 @@ export function useAnalytics() {
   const [filters, setFilters] = useState<CohortFilters>({ disease: DEFAULT_DISEASE })
   const [settings, setSettings] = useState<FormSettings | null>(null)
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null)
+  // The filters `metrics` was fetched with. Differs from `filters` while a
+  // fetch is pending and after a failed one — anything that must describe the
+  // curves on screen (the saved-cohort survival tests) checks against this.
+  const [metricsFilters, setMetricsFilters] = useState<CohortFilters | null>(null)
+  const requestSeq = useRef(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -59,15 +64,21 @@ export function useAnalytics() {
   const loadMetrics = useCallback((f: CohortFilters) => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(async () => {
+      // Only the latest request may settle the state: a slow response to an
+      // earlier filter set must not land on top of a newer one.
+      const seq = ++requestSeq.current
+      const isLatest = () => seq === requestSeq.current
       setLoading(true)
       setError(null)
       try {
         const data = await fetchMetrics(f)
+        if (!isLatest()) return
         setMetrics(data)
+        setMetricsFilters(f)
       } catch {
-        setError('Failed to load analytics data.')
+        if (isLatest()) setError('Failed to load analytics data.')
       } finally {
-        setLoading(false)
+        if (isLatest()) setLoading(false)
       }
     }, 400)
   }, [])
@@ -84,5 +95,5 @@ export function useAnalytics() {
     setFilters({ disease: filters.disease ?? DEFAULT_DISEASE })
   }, [filters.disease])
 
-  return { filters, settings, metrics, loading, error, updateFilter, clearFilters, setFilters }
+  return { filters, settings, metrics, metricsFilters, loading, error, updateFilter, clearFilters, setFilters }
 }

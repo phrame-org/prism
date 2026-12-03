@@ -30,6 +30,7 @@ export default function SubgroupSurvival({ data }: Props) {
   const lines = data[strat][outcome]
   const pValue = outcome === 'os' ? data[strat].os_p : data[strat].pfs_p
   const hazardRatios = (outcome === 'os' ? data[strat].os_hr : data[strat].pfs_hr) ?? []
+  const notComparable = data[strat].not_comparable ?? []
 
   const toggleClass = (active: boolean) =>
     `px-4 py-1.5 text-xs rounded-md font-semibold transition-colors ${
@@ -75,10 +76,24 @@ export default function SubgroupSurvival({ data }: Props) {
 
       <LandmarkTable lines={lines} />
 
-      <HazardRatioTable
-        title="Hazard ratios between subgroups"
-        rows={hazardRatios.map((r) => ({ label: `${r.comparison} vs ${r.reference}`, stat: r }))}
-      />
+      {notComparable.length > 0 ? (
+        lines.length > 1 && (
+          <div className="mt-4">
+            <h4 className="text-xs font-semibold text-gray-700 mb-1">Hazard ratios between subgroups</h4>
+            <p className="text-xs text-gray-500">
+              Not shown. These subgroups are defined by {notComparable.join(', ')} — something
+              that happens after treatment starts. Patients had to survive long enough to be
+              classified, so a hazard ratio or RMST difference measured from first-line start
+              would be biased (immortal-time bias).
+            </p>
+          </div>
+        )
+      ) : (
+        <HazardRatioTable
+          title="Hazard ratios between subgroups"
+          rows={hazardRatios.map((r) => ({ label: `${r.comparison} vs ${r.reference}`, stat: r }))}
+        />
+      )}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import type { RMST, RMSTDifference } from '../types'
+import type { RMSTDifference } from '../types'
 
 type KMPoint = { time: number; survival: number; ci_lower?: number; ci_upper?: number }
 
@@ -109,28 +109,14 @@ export function formatMedian(line: {
 
 /**
  * Median follow-up (reverse Kaplan-Meier): "median follow-up 28.4 mo".
- * NE = not estimable — too few patients are censored for the reversed curve
- * to reach 50%. Returns null when the API did not supply the field.
+ * `from` names the clock when it is not first-line start ("from the landmark").
+ * NE = not estimable — too few patients are censored. Returns null when the
+ * API did not supply the field (curves that are not on the OS clock).
  */
-export function formatFollowUp(line: { median_follow_up?: number | null }): string | null {
+export function formatFollowUp(line: { median_follow_up?: number | null }, from?: string): string | null {
   if (line.median_follow_up === undefined) return null
-  return line.median_follow_up != null
-    ? `median follow-up ${line.median_follow_up.toFixed(1)} mo`
-    : 'median follow-up NE'
-}
-
-/**
- * Restricted mean survival time with its horizon:
- * "RMST 23.3 mo (95% CI 17.8–28.8; τ = 35.0 mo)". The horizon τ is always
- * printed — an RMST means nothing without it. Returns null when absent.
- */
-export function formatRMST(rmst: RMST | null | undefined): string | null {
-  if (!rmst) return null
-  const tau = `τ = ${rmst.tau.toFixed(1)} mo`
-  const ci = rmst.ci_lower != null && rmst.ci_upper != null
-    ? `95% CI ${rmst.ci_lower.toFixed(1)}–${rmst.ci_upper.toFixed(1)}; `
-    : ''
-  return `RMST ${rmst.value.toFixed(1)} mo (${ci}${tau})`
+  const value = line.median_follow_up != null ? `${line.median_follow_up.toFixed(1)} mo` : 'NE'
+  return `median follow-up ${value}${from ? ` ${from}` : ''}`
 }
 
 /** Signed months with a true minus sign: "+9.2", "−3.1", "0.0". */

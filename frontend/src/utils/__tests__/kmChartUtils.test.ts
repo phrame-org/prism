@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mergeKMCurves } from '../kmChartUtils'
 import {
-  atRiskAt, formatFollowUp, formatMedian, formatP, formatRateCI, formatRMST, formatRMSTDifference, kmTicks,
+  atRiskAt, formatFollowUp, formatMedian, formatP, formatRateCI, formatRMSTDifference, kmTicks,
 } from '../kmChartUtils'
 
 describe('mergeKMCurves', () => {
@@ -320,25 +320,19 @@ describe('formatFollowUp', () => {
     expect(formatFollowUp({ median_follow_up: null })).toBe('median follow-up NE')
     expect(formatFollowUp({})).toBeNull()
   })
-})
 
-describe('formatRMST', () => {
-  it('always states the horizon', () => {
-    expect(formatRMST({ tau: 35, value: 23.29, ci_lower: 17.75, ci_upper: 28.83 }))
-      .toBe('RMST 23.3 mo (95% CI 17.8–28.8; τ = 35.0 mo)')
-    expect(formatRMST({ tau: 24, value: 24, ci_lower: null, ci_upper: null }))
-      .toBe('RMST 24.0 mo (τ = 24.0 mo)')
-  })
-
-  it('returns null when the API sent none', () => {
-    expect(formatRMST(null)).toBeNull()
-    expect(formatRMST(undefined)).toBeNull()
+  it('names the clock when it is not first-line start', () => {
+    expect(formatFollowUp({ median_follow_up: 30 }, 'from the landmark'))
+      .toBe('median follow-up 30.0 mo from the landmark')
+    expect(formatFollowUp({ median_follow_up: null }, 'from the landmark'))
+      .toBe('median follow-up NE from the landmark')
+    expect(formatFollowUp({}, 'from the landmark')).toBeNull()
   })
 })
 
 describe('formatRMSTDifference', () => {
   const diff = (difference: number, ci_low: number | null, ci_high: number | null) =>
-    ({ tau: 23, comparison: 0, reference: 0, difference, ci_low, ci_high })
+    ({ tau: 23, min_at_risk: 10, comparison: 0, reference: 0, difference, ci_low, ci_high })
 
   it('signs the difference and both limits', () => {
     expect(formatRMSTDifference(diff(9.24, 5.17, 13.31))).toBe('+9.2 mo (+5.2 to +13.3)')

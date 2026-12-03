@@ -19,8 +19,13 @@ const LINE_CONFIG = [
 const COLORS = LINE_CONFIG.map((c) => c.color)
 
 export default function SurvivalCurves({ data, landmarkMonths, comparison }: Props) {
+  // Median follow-up is a property of the cohort, estimated on the OS clock.
+  // It is shown once as a caption, not on the OS legend line where it would
+  // read as a statistic of that endpoint next to PFS and EFS.
   const lines = useMemo(
-    () => (data ? LINE_CONFIG.map(({ key, label }) => ({ label, ...data[key] })) : []),
+    () => (data
+      ? LINE_CONFIG.map(({ key, label }) => ({ label, ...data[key], median_follow_up: undefined }))
+      : []),
     [data]
   )
   if (!data) return null
@@ -42,6 +47,20 @@ export default function SurvivalCurves({ data, landmarkMonths, comparison }: Pro
     <div>
       {data.os.n > 0 && data.os.events === 0 && (
         <p className="text-xs text-gray-500 mb-3">No deaths were recorded during observed follow-up. Overall survival remains at 100%; the median is not reached.</p>
+      )}
+
+      {data.os.median_follow_up !== undefined && (
+        <p className="text-xs text-gray-600 mb-3">
+          {data.os.median_follow_up != null ? (
+            <>Median follow-up <span className="font-semibold">{data.os.median_follow_up.toFixed(1)} mo</span></>
+          ) : (
+            <>Median follow-up not estimable
+              {data.os.min_events != null && <> (fewer than {data.os.min_events} patients censored, or too few to reach the median)</>}
+            </>
+          )}
+          {landmarkMonths != null && <> after the {landmarkMonths}-month landmark</>}
+          , reverse Kaplan-Meier on overall survival
+        </p>
       )}
 
       <KMGroupChart

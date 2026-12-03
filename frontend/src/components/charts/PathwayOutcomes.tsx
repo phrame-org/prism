@@ -33,6 +33,8 @@ export default function PathwayOutcomes({ data }: Props) {
         Only pathways with at least {data.min_n} patients are shown; small pathways are unreliable.
         Shaded bands = 95% CI.
         Legend n = patients with survival dates, which can be smaller than the pathway total.
+        Every pathway required a second line, so all of these patients survived to start one;
+        differences between pathways in the time to second line can still bias the comparison.
       </p>
     </div>
   )

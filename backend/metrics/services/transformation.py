@@ -140,5 +140,5 @@ def compute(qs):
         "transformed_rate": rate(len(transformed), evaluable),
         "time_to_transformation": time_to_transformation,
         "outcome_distribution": outcome_distribution,
-        "os_post_transformation": km_result(times_events),
+        "os_post_transformation": km_result(times_events, follow_up=True),
     }

@@ -29,7 +29,7 @@ def _os_times_events(qs):
 
 
 def os_km(qs):
-    return _km_result(_os_times_events(qs))
+    return _km_result(_os_times_events(qs), follow_up=True)
 
 
 # ── PFS ───────────────────────────────────────────────────────────────────────
@@ -152,7 +152,8 @@ def landmark_os_km(qs, landmark_months=6.0):
         for t, event in all_te
         if t > landmark_months
     ]
-    result = _km_result(shifted)
+    # follow_up is measured on the shifted clock: time followed after the landmark
+    result = _km_result(shifted, follow_up=True)
     result["landmark_months"] = landmark_months
     return result
 
