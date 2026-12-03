@@ -223,6 +223,8 @@ standard_risk = tested.exclude(HIGH_RISK_CYTO)
 
 **KM at_risk convention**: `at_risk` in each output point records the count **before** events at that time step, per KM convention. The `at_risk > 0` guard prevents division by zero.
 
+**Censoring marks, median follow-up, RMST and tests between cohorts**: the conventions are in `AGENTS.md`, imported here so they load with this file: @AGENTS.md
+
 ---
 
 ## Frontend Patterns
