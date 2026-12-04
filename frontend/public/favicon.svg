@@ -1,11 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Prism favicon: one beam in, split into the dashboard's three series colours. -->
-  <g fill="none" stroke-linecap="round" stroke-width="5">
-    <path d="M3 41 L16 35" stroke="#94a3b8"/>
-    <path d="M36 32 L60 21" stroke="#2563eb"/>
-    <path d="M36 33 L61 36" stroke="#0d9488"/>
-    <path d="M36 34 L59 51" stroke="#d97706"/>
-  </g>
-  <path d="M26 9 L47 51 L5 51 Z" fill="#4f46e5" stroke="#4f46e5" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M26 9 L26 51 L5 51 Z" fill="#818cf8"/>
+  <!-- Prism favicon: a glass prism dispersing a beam of light into a spectrum. -->
+  <!-- Spectrum leaving the right face; red is bent least, violet most. -->
+  <path d="M35 30 L64 17 L64 24 Z" fill="#ef4444"/>
+  <path d="M35 30 L64 24 L64 31 Z" fill="#f97316"/>
+  <path d="M35 30 L64 31 L64 38 Z" fill="#facc15"/>
+  <path d="M35 30 L64 38 L64 45 Z" fill="#22c55e"/>
+  <path d="M35 30 L64 45 L64 52 Z" fill="#3b82f6"/>
+  <path d="M35 30 L64 52 L64 59 Z" fill="#8b5cf6"/>
+  <!-- Incoming beam -->
+  <path d="M0 43 L13 35" fill="none" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+  <!-- Glass prism -->
+  <path d="M25 8 L46 50 L4 50 Z" fill="#e0f2fe" stroke="#0ea5e9" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Beam spreading inside the glass -->
+  <path d="M13 35 L36 27 L36 33 Z" fill="#ffffff"/>
 </svg>
