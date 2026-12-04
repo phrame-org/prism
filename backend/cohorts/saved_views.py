@@ -13,7 +13,7 @@ from rest_framework import status
 from accounts.permissions import IsPremiumOrStaff
 from accounts.utils import apply_org_scope
 from patients.models import PatientInfo
-from .filters import apply_cohort_filters
+from .filters import apply_cohort_filters, request_from_filters
 from .models import SavedCohort
 
 
@@ -77,47 +77,6 @@ EXPORT_FIELDS = [
 ]
 
 MAX_EXPORT_ROWS = 50_000
-
-
-class _FakeRequest:
-    """Wraps a filters dict so apply_cohort_filters() can read it."""
-
-    def __init__(self, filters: dict):
-        self._filters = filters
-
-    @property
-    def query_params(self):
-        return _DictQueryParams(self._filters)
-
-
-class _DictQueryParams:
-    def __init__(self, d: dict):
-        self._d = d
-
-    def get(self, key, default=None):
-        val = self._d.get(key)
-        if val is None:
-            return default
-        if isinstance(val, list):
-            return val[0] if val else default
-        return str(val)
-
-    def getlist(self, key):
-        val = self._d.get(key)
-        if val is None:
-            return []
-        if isinstance(val, list):
-            return [str(v) for v in val]
-        return [str(val)]
-
-    def __contains__(self, key):
-        return key in self._d
-
-    def __getitem__(self, key):
-        val = self._d[key]
-        if isinstance(val, list):
-            return val[0]
-        return str(val)
 
 
 def _serialize_qs(qs):
@@ -256,8 +215,11 @@ def saved_cohort_export(request, pk):
     except SavedCohort.DoesNotExist:
         return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    fake_req = _FakeRequest(cohort.filters)
-    qs = apply_cohort_filters(fake_req)
+    try:
+        qs = apply_cohort_filters(request_from_filters(cohort.filters))
+    except ValueError as exc:
+        # A nested filter value cannot be expressed on a query string.
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     qs, err = apply_org_scope(qs, request.user)
     if err:

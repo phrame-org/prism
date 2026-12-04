@@ -50,6 +50,31 @@ def _mock_export_scope(mock_qs):
     return patch("cohorts.saved_views.apply_org_scope", return_value=(mock_qs, None))
 
 
+@pytest.fixture(scope="module")
+def patient_record_table(django_db_setup, django_db_blocker):
+    """Create the unmanaged patient_record mirror tables.
+
+    PatientInfo is managed=False, so the test DB has no patient_record table
+    unless a test creates it. Same pattern as
+    surveys/tests/test_cohort_filter.py — needed by the export tests below,
+    which run the real apply_cohort_filters against real DB rows.
+    """
+    from django.db import connection
+
+    from patients.models import PatientInfo, SourceOrganization
+
+    models = [SourceOrganization, PatientInfo]
+    with django_db_blocker.unblock():
+        with connection.schema_editor() as editor:
+            for model in models:
+                editor.create_model(model)
+    yield
+    with django_db_blocker.unblock():
+        with connection.schema_editor() as editor:
+            for model in reversed(models):
+                editor.delete_model(model)
+
+
 # ── List / Create ────────────────────────────────────────────────────────────
 
 @pytest.mark.django_db
@@ -291,6 +316,41 @@ class TestSavedCohortExport:
              _mock_export_scope(mock_qs):
             resp = api_client.get(export_url(cohort.pk, "csv"))
         assert resp.status_code == 200
+
+    # Regression (#113): stored filter values that used to 500 through the
+    # _FakeRequest shim — an empty list, a non-string scalar and a boolean —
+    # must export through the real apply_cohort_filters instead. These tests
+    # do NOT mock apply_cohort_filters: the cohort's filters go through
+    # request_from_filters exactly as a live query string would.
+    @pytest.mark.parametrize("filters,expected", [
+        ({"age_min": []}, "both"),               # empty list drops out: no age filter
+        ({"gender": [1]}, "none"),               # int coerced to "1": matches no gender
+        ({"tp53_disruption": [True]}, "tp53_only"),
+    ])
+    def test_export_with_stored_filter_values(self, api_client, user, patient_record_table, filters, expected):
+        from patients.models import PatientInfo
+
+        older = PatientInfo.objects.create(patient_age=70, gender="M", tp53_disruption=True)
+        younger = PatientInfo.objects.create(patient_age=40, gender="F", tp53_disruption=False)
+        cohort = SavedCohort.objects.create(
+            user=user, name="Stored filters", description="", filters=filters)
+        api_client.force_authenticate(user=user)
+        resp = api_client.get(export_url(cohort.pk, "json"))
+        assert resp.status_code == 200
+        got = {row["id"] for row in json.loads(resp.content)}
+        assert got == {
+            "both": {older.pk, younger.pk},
+            "tp53_only": {older.pk},
+            "none": set(),
+        }[expected]
+
+    def test_export_with_nested_filter_value_returns_400(self, api_client, user):
+        cohort = SavedCohort.objects.create(
+            user=user, name="Nested", description="", filters={"age_min": {"gte": 60}})
+        api_client.force_authenticate(user=user)
+        resp = api_client.get(export_url(cohort.pk, "json"))
+        assert resp.status_code == 400
+        assert "age_min" in resp.data["detail"]
 
 
 # ── Filter cardinality ────────────────────────────────────────────────────────
